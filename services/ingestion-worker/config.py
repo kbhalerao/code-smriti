@@ -174,6 +174,12 @@ class WorkerConfig(BaseSettings):
     # cold load (~18GB now, and the same runner as `class-30b`). It is one load
     # amortised over hours of batch work.
     llm_chunker_model: str = os.getenv("LLM_CHUNKER_MODEL", "structured")
+    # Send the chunker's top-level-array schemas wrapped as {"items": [...]} and
+    # unwrap the reply. Off by default. Ollama 0.40.21 + qwen4:35b-a3b emits `[]`
+    # as its first and only token under any top-level array json_schema, so
+    # without this every call looks like "nothing found" (2026-12-05). Object-
+    # wrapped schemas decode normally. Remove once Ollama fixes it.
+    llm_chunker_wrap_array_schema: bool = os.getenv("LLM_CHUNKER_WRAP_ARRAY_SCHEMA", "0") == "1"
 
     # Per-request LLM timeout. This has to cover *queue* time, not just generation:
     # max_concurrent_files (10) exceeds the server's per-model concurrency

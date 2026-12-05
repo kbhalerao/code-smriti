@@ -709,6 +709,12 @@ class LLMChunker:
                 "temperature": self.temperature,
                 "max_output_tokens": MAX_OUTPUT_TOKENS,
             }
+            # See config.llm_chunker_wrap_array_schema: qwen4 on Ollama 0.40.21
+            # answers `[]` to every top-level array schema.
+            wrap = (schema is not None and schema.get("type") == "array"
+                    and config.llm_chunker_wrap_array_schema)
+            if wrap:
+                schema = {"type": "object", "properties": {"items": schema}, "required": ["items"]}
             if schema is not None:
                 payload["text"] = {
                     "format": {
@@ -776,6 +782,8 @@ class LLMChunker:
                             # here, it looked at the file and found nothing —
                             # which is a real result and must stay distinct from
                             # every failure above and below.
+                            if wrap:
+                                text = json.dumps(json.loads(text, strict=False)["items"])
                             return text
             # Fallback
             if "text" in data:
