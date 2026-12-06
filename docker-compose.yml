@@ -48,7 +48,7 @@ services:
       - OLLAMA_HOST=http://host.docker.internal:11434
       # Qwen3-Reranker-0.6B on llama-server (com.smriti.reranker LaunchAgent).
       # Ollama cannot serve this model — see app/rag/reranker.py.
-      - RERANK_URL=${RERANK_URL:-http://host.docker.internal:11435/rerank}
+      - RERANK_URL=${RERANK_URL:-http://host.docker.internal:11434/rerank}
       # Defaults OFF on measurement: reranking the stored summaries costs
       # 0.033 R@1 (0.950 -> 0.917, McNemar p=0.031), and reranking source is
       # worse still (0.833). The full table and method are in
