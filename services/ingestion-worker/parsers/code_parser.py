@@ -57,6 +57,13 @@ def should_skip_file(file_path: Path) -> bool:
     if any(f'/{dir}/' in path_str or path_str.startswith(f'{dir}/') for dir in build_dirs):
         return True
 
+    # Skip test fixtures: captured pages, payloads and data, not code anyone
+    # searches for. A 400KB scraped HTML fixture in farmworthdb ran past the
+    # file budget on every replay (DLQ, 2026-11-28).
+    if any(f'/{d}/' in path_str or path_str.startswith(f'{d}/')
+           for d in ('tests/fixtures', 'test/fixtures')):
+        return True
+
     # Skip generated files
     if 'generated' in file_name.lower() or 'codegen' in file_name.lower():
         return True
