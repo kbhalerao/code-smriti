@@ -9,13 +9,13 @@
 #
 # Every step is a no-op when already satisfied, so this is safe to run repeatedly
 # and from a periodic watchdog. It does NOT use `set -e`: a failure in one step
-# (e.g. ollama) must not stop the others.
+# (e.g. one LLM service) must not stop the others.
 
 set -u
 
 # --- Environment ------------------------------------------------------------
 # A LaunchDaemon gives us almost no environment, so set it explicitly.
-# colima/limactl/ollama all live in /opt/homebrew/bin.
+# colima and limactl live in /opt/homebrew/bin.
 export HOME="/Users/kaustubh"
 export USER="kaustubh"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
@@ -74,73 +74,80 @@ for i in $(seq 1 30); do
 done
 [[ "$couchbase_up" -eq 0 ]] && log "couchbase: WARN — not healthy after 60s"
 
-# --- 3. LM serving via ollama ----------------------------------------------
-# ollama is the LLM provider for smriti + cos, from the OFFICIAL macOS build
-# (/Applications/Ollama.app), not Homebrew's (which can ship without the
-# llama-server GGUF runner and silently break embeddings).
+# --- 3. LLM stack health (oMLX behind llm-meter) ------------------------------
+# Every model runs on oMLX (:11441) behind llm-meter (:11434). These, speech and
+# the reranker are system LaunchDaemons with KeepAlive, run as kaustubh, so
+# launchd starts them at boot and restarts them when they exit. This script also
+# runs as kaustubh and cannot kickstart system jobs, so the only repair is to
+# kill an unhealthy job's process and let launchd restart it. Never start a
+# server here and never use `brew services`: either makes a rival copy.
 #
-# When com.ollama.server is a system LaunchDaemon, launchd starts it at boot
-# and keeps it alive, so there is nothing to do here. Starting a second copy
-# would only race it for the port.
-#
-# Legacy path, while it is still a login-gated LaunchAgent: start it headless
-# on a no-login boot. The port to probe comes from OLLAMA_HOST in the plist.
-# llm-meter owns :11434 and sits in front of Ollama (127.0.0.1:11437), so
-# probing :11434 here mistook "meter down" for "ollama down" and spawned
-# `ollama serve` every 5 minutes after a headless boot.
-OLLAMA_BIN="/Applications/Ollama.app/Contents/Resources/ollama"
-OLLAMA_DAEMON="/Library/LaunchDaemons/com.ollama.server.plist"
-OLLAMA_PLIST="$HOME/Library/LaunchAgents/com.ollama.server.plist"
-if [[ -f "$OLLAMA_DAEMON" ]]; then
-    log "ollama: managed by $OLLAMA_DAEMON; skipping"
-else
-    # The serving environment is READ FROM the plist rather than duplicated
-    # here: OLLAMA_NUM_PARALLEL alone decides whether the GGUF chunker gets 4
-    # slots or 1 (~5x wall clock), and a second hardcoded copy drifts.
-    OLLAMA_ENV=()
-    while IFS= read -r kv; do
-        [[ -n "$kv" ]] && OLLAMA_ENV+=("$kv")
-    done < <(/usr/bin/python3 - "$OLLAMA_PLIST" 2>/dev/null <<'PLIST_ENV'
-import plistlib, sys
-try:
-    d = plistlib.load(open(sys.argv[1], 'rb'))
-    for k, v in sorted((d.get('EnvironmentVariables') or {}).items()):
-        if k.startswith('OLLAMA_') and ' ' not in str(v):
-            print(f'{k}={v}')
-except Exception:
-    pass
-PLIST_ENV
-    )
-    if [[ ${#OLLAMA_ENV[@]} -eq 0 ]]; then
-        log "ollama: WARN - could not read env from $OLLAMA_PLIST; using fallback literals (keep in sync with the plist)"
-        OLLAMA_ENV=(OLLAMA_HOST=127.0.0.1:11437 OLLAMA_FLASH_ATTENTION=1
-                    OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_CONTEXT_LENGTH=16384
-                    OLLAMA_NUM_PARALLEL=4 OLLAMA_KEEP_ALIVE=30m
-                    OLLAMA_MAX_LOADED_MODELS=6)
-    fi
-    OLLAMA_ADDR=127.0.0.1:11434
-    for kv in "${OLLAMA_ENV[@]}"; do
-        [[ "$kv" == OLLAMA_HOST=* ]] && OLLAMA_ADDR="${kv#OLLAMA_HOST=}"
-    done
-    OLLAMA_PORT="${OLLAMA_ADDR##*:}"
+# A probe can miss while a server is busy or a model is loading, and killing the
+# meter or oMLX mid-request sends in-flight drain chunker calls to the DLQ (they
+# are not retried). So a job is killed only when it fails in two consecutive
+# runs (5 min apart via StartInterval); one failure is only logged.
+STATE_DIR="$HOME/code/code-smriti/logs/ensure_stack.state"
+mkdir -p "$STATE_DIR"
 
-    if curl -sf -o /dev/null "http://127.0.0.1:$OLLAMA_PORT/api/version" 2>/dev/null; then
-        log "ollama: already serving :$OLLAMA_PORT"
-    elif [[ ! -x "$OLLAMA_BIN" ]]; then
-        log "ollama: WARN — official binary not found at $OLLAMA_BIN (install from ollama.com/download); NOT falling back to brew (it may lack llama-server)"
-    else
-        log "ollama: not serving :$OLLAMA_PORT, starting headless from official build"
-        log "ollama: env ${OLLAMA_ENV[*]}"
-        # OLLAMA_ORIGINS is not in the plist (the Aqua agent does not need it)
-        # but was always set on this path; kept as it was.
-        env "${OLLAMA_ENV[@]}" OLLAMA_ORIGINS='*' \
-            nohup "$OLLAMA_BIN" serve >>"$LOG" 2>&1 &
-        for i in $(seq 1 15); do
-            curl -sf -o /dev/null "http://127.0.0.1:$OLLAMA_PORT/api/version" 2>/dev/null \
-                && { log "ollama: up on :$OLLAMA_PORT"; break; }
-            sleep 1
-        done
+http_code() { curl -s -o /dev/null -m 10 -w '%{http_code}' "$1" 2>/dev/null; }
+
+# check NAME LABEL URL: 200 is healthy. Kill the job's process (and children:
+# the meter runs under `uv run`) only on the second failure in a row.
+check() {
+    local name="$1" label="$2" url="$3" code pid
+    code="$(http_code "$url")"
+    if [[ "$code" == 200 ]]; then
+        [[ -f "$STATE_DIR/$label.fail" ]] && log "$name: recovered"
+        rm -f "$STATE_DIR/$label.fail"
+        log "$name: ok"
+        return 0
     fi
+    if [[ ! -f "$STATE_DIR/$label.fail" ]]; then
+        touch "$STATE_DIR/$label.fail"
+        log "$name: WARN - $url answered '$code'; will restart if the next run fails too"
+        return 1
+    fi
+    pid="$(launchctl print "system/$label" 2>/dev/null | awk '/^\tpid = /{print $3}')"
+    if [[ -z "$pid" ]]; then
+        log "$name: ERROR - failed twice and $label has no running process (needs a human: sudo launchctl kickstart -k system/$label)"
+        return 1
+    fi
+    log "$name: failed twice ('$code'); killing pid $pid so launchd restarts $label"
+    pkill -P "$pid" 2>/dev/null
+    kill "$pid" 2>/dev/null
+    rm -f "$STATE_DIR/$label.fail"
+    return 1
+}
+
+check meter  com.llm.meter     "http://127.0.0.1:11434/v1/capabilities"   # answered by the meter itself
+check speech com.smriti.speech "http://127.0.0.1:11438/health"
+if check omlx com.agsci.omlx   "http://127.0.0.1:11441/health"; then
+    # Pinned models loaded? Log only: killing cannot fix a missing model, and a
+    # reload takes about a minute. The API key is read from the file inside
+    # python, never put on a command line or in the log.
+    /usr/bin/python3 - >>"$LOG" 2>&1 <<'OMLX_MODELS'
+import json, os, time, urllib.request
+want = {"Qwen4-35B-A3B-oQ4e-mtp", "embeddinggemma-2-ollama-nvfp4"}
+stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+try:
+    key = json.load(open(os.path.expanduser("~/.omlx/settings.json")))["auth"]["api_key"]
+    req = urllib.request.Request("http://127.0.0.1:11441/v1/models/status",
+                                 headers={"Authorization": "Bearer " + key})
+    models = json.load(urllib.request.urlopen(req, timeout=10))["models"]
+    loaded = {m["id"] for m in models if m.get("loaded")}
+    missing = sorted(want - loaded)
+    print(f"{stamp} | omlx: " + (f"WARN - pinned models not loaded: {', '.join(missing)}" if missing else "pinned models loaded"))
+except Exception as e:
+    print(f"{stamp} | omlx: WARN - model status check failed: {type(e).__name__}")
+OMLX_MODELS
 fi
+# The old llama-server reranker, until com.smriti.reranker is retired.
+[[ -f /Library/LaunchDaemons/com.smriti.reranker.plist ]] &&
+    check reranker com.smriti.reranker "http://127.0.0.1:11435/health"
+
+# Ollama (com.ollama.server, :11437) now only serves the occasional GGUF: log
+# its state, never start or restart it.
+code="$(http_code http://127.0.0.1:11437/api/version)"
+[[ "$code" == 200 ]] && log "ollama: ok (:11437)" || log "ollama: not answering on :11437 ('$code'); not managed here"
 
 log "=== ensure_stack done ==="
