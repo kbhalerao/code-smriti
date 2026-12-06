@@ -299,7 +299,8 @@ class CommitSizer:
         self.timeout = timeout
         self.lookback_days = lookback_days
         self.repo_globs = tuple(g.strip().lower() for g in repo_globs if g.strip())
-        self.http = http or httpx.Client(timeout=timeout)
+        # Its own meter name, so billing calls are counted apart from ingestion.
+        self.http = http or httpx.Client(timeout=timeout, headers={"X-LLM-Client": "smriti-commit-sizing"})
         self._collection = None
         # Set on the first connection-level failure so a down model costs one
         # timeout per run rather than one per commit.
