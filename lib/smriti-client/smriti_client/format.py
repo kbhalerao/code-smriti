@@ -202,6 +202,43 @@ def format_affected_tests(cluster_id: str, data: dict[str, Any]) -> str:
     return "\n".join(output)
 
 
+def format_likely_cochange(data: dict[str, Any]) -> str:
+    repo = data.get("repo_id", "")
+    out = [f"## Likely co-change: {repo}\n"]
+    if not data.get("supported", True):
+        out.append(data.get("note", "Not supported for this repo."))
+        return "\n".join(out)
+    seeds = data.get("seeds", [])
+    out.append(f"**Seeds:** {', '.join(seeds) if seeds else '(none matched)'}")
+    if data.get("unmatched_seeds"):
+        out.append(f"**Not in graph:** {', '.join(data['unmatched_seeds'])}")
+    out.append(f"**Graph:** {data.get('graph_files', 0)} Python files, {data.get('graph_edges', 0)} import edges")
+    recall = data.get("measured_recall") or {}
+    if recall:
+        out.append("**Measured on this repo's history** (share of co-changed files found): "
+                   + ", ".join(f"top {k}: {v:.0%}" for k, v in sorted(recall.items(), key=lambda kv: int(kv[0]))))
+    else:
+        out.append("**Not evaluated on this repo** -- other repos measured top 5: 24-48%, top 10: 37-63%.")
+    if data.get("note"):
+        out.append(f"_{data['note']}_")
+    out.append("")
+    cands = data.get("candidates", [])
+    if cands:
+        out.append("| # | file | strength | folder | import link |")
+        out.append("|---|---|---|---|---|")
+        for c in cands:
+            out.append(f"| {c['rank']} | {c['file_path']} | {c.get('strength', '')} | {c['folder']} | {c['imports']} |")
+    elif seeds:
+        out.append("_No candidates: the seeds share no folder, app or import path with other files._")
+    hubs = data.get("config_hubs") or []
+    if hubs:
+        out.append("")
+        out.append("**Config hubs (invisible to this ranking, check by hand):** " + ", ".join(hubs))
+    out.append("")
+    out.append(data.get("guide", ""))
+    return "\n".join(out)
+
+
 def format_criticality(module: str, data: dict[str, Any]) -> str:
     score = data.get("score", 0)
     percentile = data.get("percentile", 0)

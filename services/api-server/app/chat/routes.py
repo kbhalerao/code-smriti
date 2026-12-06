@@ -35,6 +35,7 @@ from app.rag.models import (
 from app.rag import tools as rag_tools
 from app.rag.reranker import get_reranker
 from app.rag import graph_tools
+from app.rag import cochange
 
 # For LLM mode (ask_codebase) - legacy
 from app.chat.pydantic_rag_agent import (
@@ -175,6 +176,16 @@ class GraphInfoRequest(BaseModel):
     cluster_id: str = Field(
         description="Mother repo ID (e.g., 'kbhalerao/labcore')"
     )
+
+
+class LikelyCochangeRequest(BaseModel):
+    """Request model for likely_cochange endpoint"""
+    repo_id: str = Field(description="Repository (e.g., 'kbhalerao/labcore')")
+    changed_files: List[str] = Field(
+        min_length=1, max_length=50,
+        description="Repo-relative paths being changed (e.g., ['clients/models/farm.py'])",
+    )
+    limit: int = Field(default=20, ge=1, le=100, description="How many candidates to return")
 
 
 # =============================================================================
@@ -575,6 +586,29 @@ async def graph_info_endpoint(
         )
 
     return result
+
+
+@router.post("/graph/likely-cochange", response_model=cochange.LikelyCochangeResult)
+async def likely_cochange_endpoint(
+    request: LikelyCochangeRequest,
+    current_user: dict = Depends(get_current_user),
+    db: CouchbaseClient = Depends(get_db)
+):
+    """
+    Rank the files a change to `changed_files` will probably also need.
+
+    Fuses folder proximity with import-graph proximity; Python repos only.
+    The response carries `guide`, which says what the ranking does and does
+    not mean, and `measured_recall` where the repo has been evaluated.
+    """
+    tenant_id = current_user.get("tenant_id", "code_kosha")
+    return await cochange.likely_cochange(
+        db=db,
+        repo_id=request.repo_id,
+        changed_files=request.changed_files,
+        limit=request.limit,
+        tenant_id=tenant_id,
+    )
 
 
 @router.get("/graph/clusters")

@@ -17,6 +17,7 @@ Tools:
 - get_file: Retrieve actual source code
 - ask_codebase / ask_agsci: RAG-synthesized answers
 - affected_tests / get_module_criticality / get_graph_info: dependency graph
+- likely_cochange: files a change will probably also touch (folder + import graph)
 """
 
 from pathlib import Path
@@ -319,6 +320,40 @@ async def affected_tests(
         return AUTH_ERROR_MSG
     except SmritiError as e:
         return f"Error finding affected tests: {e}"
+
+
+@mcp.tool()
+async def likely_cochange(
+    repo_id: str,
+    changed_files: list[str],
+    limit: int = 20,
+) -> str:
+    """
+    Which other files will a change to these files probably need? Python and JS/TS/Svelte.
+
+    Use it to scope a change before you finish it: given the files you are
+    editing, it ranks the rest of the repo by how likely each is to need an
+    edit too. Folder proximity and import-graph proximity are fused; on real
+    commit history the top 10 held 37-63% of the files that actually changed
+    together. The output says what the ranking means and where it is blind
+    (Django settings and URL registration; SvelteKit pages and the fetch()
+    endpoints they call).
+
+    Read the list top down as a checklist, not as proof of a dependency, and
+    do not treat it as a modularity score.
+
+    Args:
+        repo_id: Repository (e.g., "kbhalerao/labcore")
+        changed_files: Repo-relative paths being changed (e.g., ["clients/models/farm.py"])
+        limit: How many candidates to return (default 20)
+    """
+    try:
+        data = await client.likely_cochange(repo_id, changed_files, limit)
+        return fmt.format_likely_cochange(data)
+    except (SmritiAuthError, SmritiConfigError):
+        return AUTH_ERROR_MSG
+    except SmritiError as e:
+        return f"Error ranking likely co-change: {e}"
 
 
 @mcp.tool()
