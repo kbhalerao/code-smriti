@@ -1,5 +1,5 @@
 """
-`llm_chunker_wrap_array_schema` works around Ollama 0.40.21 + qwen4:35b-a3b,
+`llm_chunker_wrap_array_schema` works around Qwen4 (on Ollama and oMLX alike),
 which emits `[]` as its only token under any top-level array json_schema.
 With the flag on, the chunker sends the array wrapped as {"items": [...]} and
 hands callers the unwrapped array, so nothing downstream changes. With it off
@@ -43,7 +43,12 @@ def wrap_on(monkeypatch):
     monkeypatch.setattr(llm_chunker.config, "llm_chunker_wrap_array_schema", True)
 
 
-def test_off_by_default_sends_array_schema_unchanged():
+def test_on_by_default():
+    assert llm_chunker.config.llm_chunker_wrap_array_schema is True
+
+
+def test_off_sends_array_schema_unchanged(monkeypatch):
+    monkeypatch.setattr(llm_chunker.config, "llm_chunker_wrap_array_schema", False)
     ch = RecordingChunker([FakeResponse(_message('[{"name": "a"}]'))])
     assert _call(ch, ARRAY) == '[{"name": "a"}]'
     assert ch.payloads[0]["text"]["format"]["schema"] == ARRAY

@@ -709,8 +709,8 @@ class LLMChunker:
                 "temperature": self.temperature,
                 "max_output_tokens": MAX_OUTPUT_TOKENS,
             }
-            # See config.llm_chunker_wrap_array_schema: qwen4 on Ollama 0.40.21
-            # answers `[]` to every top-level array schema.
+            # See config.llm_chunker_wrap_array_schema: Qwen4 answers `[]` to
+            # every top-level array schema, whichever server runs it.
             wrap = (schema is not None and schema.get("type") == "array"
                     and config.llm_chunker_wrap_array_schema)
             if wrap:
