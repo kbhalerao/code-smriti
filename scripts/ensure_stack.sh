@@ -75,32 +75,28 @@ done
 [[ "$couchbase_up" -eq 0 ]] && log "couchbase: WARN — not healthy after 60s"
 
 # --- 3. LM serving via ollama ----------------------------------------------
-# ollama is the LLM provider for smriti + cos. We use the OFFICIAL macOS build
-# (/Applications/Ollama.app), NOT the homebrew build: brew's source-build can
-# ship without the llama-server (GGUF) runner, which silently breaks embeddings
-# (nomic-embed-text) while MLX chat keeps working. The official bundle always
-# ships llama-server + the MLX runners. Its com.ollama.server LaunchAgent is
-# login-gated (Aqua), so on a headless / no-login boot we must start it here.
-# Start only if nothing is already serving :11434 (so we don't clash with the
-# LaunchAgent when a console session IS logged in). Bind 0.0.0.0 + allow any
-# origin so Docker (host.docker.internal) and the public nginx /llm proxy reach
-# it. Models load on demand (JIT) — no pre-loading, keeps resident RAM low.
+# ollama is the LLM provider for smriti + cos, from the OFFICIAL macOS build
+# (/Applications/Ollama.app), not Homebrew's (which can ship without the
+# llama-server GGUF runner and silently break embeddings).
+#
+# When com.ollama.server is a system LaunchDaemon, launchd starts it at boot
+# and keeps it alive, so there is nothing to do here. Starting a second copy
+# would only race it for the port.
+#
+# Legacy path, while it is still a login-gated LaunchAgent: start it headless
+# on a no-login boot. The port to probe comes from OLLAMA_HOST in the plist.
+# llm-meter owns :11434 and sits in front of Ollama (127.0.0.1:11437), so
+# probing :11434 here mistook "meter down" for "ollama down" and spawned
+# `ollama serve` every 5 minutes after a headless boot.
 OLLAMA_BIN="/Applications/Ollama.app/Contents/Resources/ollama"
-if curl -sf -o /dev/null "http://localhost:11434/api/version" 2>/dev/null; then
-    log "ollama: already serving :11434"
-elif [[ ! -x "$OLLAMA_BIN" ]]; then
-    log "ollama: WARN — official binary not found at $OLLAMA_BIN (install from ollama.com/download); NOT falling back to brew (it may lack llama-server)"
+OLLAMA_DAEMON="/Library/LaunchDaemons/com.ollama.server.plist"
+OLLAMA_PLIST="$HOME/Library/LaunchAgents/com.ollama.server.plist"
+if [[ -f "$OLLAMA_DAEMON" ]]; then
+    log "ollama: managed by $OLLAMA_DAEMON; skipping"
 else
-    log "ollama: not running, starting headless from official build"
-    # The serving environment is READ FROM the com.ollama.server LaunchAgent
-    # rather than duplicated here. These values are load-bearing for ingestion
-    # throughput: OLLAMA_NUM_PARALLEL decides whether the GGUF chunker gets 4
-    # slots or 1, and at 1 slot it serialises at ~20 tok/s and costs ~5x wall
-    # clock. This path runs on a headless boot, where nothing would notice the
-    # regression. A second hardcoded copy is exactly how the two drift: this
-    # block previously pinned CONTEXT_LENGTH=65536 and omitted NUM_PARALLEL
-    # entirely, silently undoing the tuning after any unattended reboot.
-    OLLAMA_PLIST="$HOME/Library/LaunchAgents/com.ollama.server.plist"
+    # The serving environment is READ FROM the plist rather than duplicated
+    # here: OLLAMA_NUM_PARALLEL alone decides whether the GGUF chunker gets 4
+    # slots or 1 (~5x wall clock), and a second hardcoded copy drifts.
     OLLAMA_ENV=()
     while IFS= read -r kv; do
         [[ -n "$kv" ]] && OLLAMA_ENV+=("$kv")
@@ -117,21 +113,34 @@ PLIST_ENV
     )
     if [[ ${#OLLAMA_ENV[@]} -eq 0 ]]; then
         log "ollama: WARN - could not read env from $OLLAMA_PLIST; using fallback literals (keep in sync with the plist)"
-        OLLAMA_ENV=(OLLAMA_HOST=0.0.0.0:11434 OLLAMA_FLASH_ATTENTION=1
+        OLLAMA_ENV=(OLLAMA_HOST=127.0.0.1:11437 OLLAMA_FLASH_ATTENTION=1
                     OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_CONTEXT_LENGTH=16384
                     OLLAMA_NUM_PARALLEL=4 OLLAMA_KEEP_ALIVE=30m
                     OLLAMA_MAX_LOADED_MODELS=6)
     fi
-    log "ollama: env ${OLLAMA_ENV[*]}"
-    # OLLAMA_ORIGINS is not in the plist (the Aqua agent does not need it) but
-    # Docker and the nginx /llm proxy do, so it is set only on this path.
-    env "${OLLAMA_ENV[@]}" OLLAMA_ORIGINS='*' \
-        nohup "$OLLAMA_BIN" serve >>"$LOG" 2>&1 &
-    for i in $(seq 1 15); do
-        curl -sf -o /dev/null "http://localhost:11434/api/version" 2>/dev/null \
-            && { log "ollama: up"; break; }
-        sleep 1
+    OLLAMA_ADDR=127.0.0.1:11434
+    for kv in "${OLLAMA_ENV[@]}"; do
+        [[ "$kv" == OLLAMA_HOST=* ]] && OLLAMA_ADDR="${kv#OLLAMA_HOST=}"
     done
+    OLLAMA_PORT="${OLLAMA_ADDR##*:}"
+
+    if curl -sf -o /dev/null "http://127.0.0.1:$OLLAMA_PORT/api/version" 2>/dev/null; then
+        log "ollama: already serving :$OLLAMA_PORT"
+    elif [[ ! -x "$OLLAMA_BIN" ]]; then
+        log "ollama: WARN — official binary not found at $OLLAMA_BIN (install from ollama.com/download); NOT falling back to brew (it may lack llama-server)"
+    else
+        log "ollama: not serving :$OLLAMA_PORT, starting headless from official build"
+        log "ollama: env ${OLLAMA_ENV[*]}"
+        # OLLAMA_ORIGINS is not in the plist (the Aqua agent does not need it)
+        # but was always set on this path; kept as it was.
+        env "${OLLAMA_ENV[@]}" OLLAMA_ORIGINS='*' \
+            nohup "$OLLAMA_BIN" serve >>"$LOG" 2>&1 &
+        for i in $(seq 1 15); do
+            curl -sf -o /dev/null "http://127.0.0.1:$OLLAMA_PORT/api/version" 2>/dev/null \
+                && { log "ollama: up on :$OLLAMA_PORT"; break; }
+            sleep 1
+        done
+    fi
 fi
 
 log "=== ensure_stack done ==="
