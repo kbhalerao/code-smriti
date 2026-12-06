@@ -126,3 +126,4 @@ yarn-error.log*
 # infrastructure and this repo is public; only the .example is tracked.
 services/api-gateway/llm-allowlist.d/*.conf
 !services/api-gateway/llm-allowlist.d/*.conf.example
+services/api-server/app/rag/measured_recall.local.json

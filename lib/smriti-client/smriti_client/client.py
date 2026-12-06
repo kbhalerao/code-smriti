@@ -184,6 +184,16 @@ class SmritiClient:
             json={"changed_files": changed_files, "cluster_id": cluster_id},
         )
 
+    async def likely_cochange(
+        self, repo_id: str, changed_files: list[str], limit: int = 20
+    ) -> dict[str, Any]:
+        """Files a change to changed_files will probably also need (Python repos)."""
+        return await self._request(
+            "POST",
+            "/api/rag/graph/likely-cochange",
+            json={"repo_id": repo_id, "changed_files": changed_files, "limit": limit},
+        )
+
     async def criticality(self, module: str, cluster_id: str) -> dict[str, Any]:
         """PageRank-based importance and dependents for a module."""
         return await self._request(

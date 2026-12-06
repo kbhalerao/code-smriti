@@ -36,6 +36,19 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from llm_chunker import ChunkerCallFailed, LLMChunker, is_underchunked, SemanticChunk
 
+import re as _re
+
+# ES module specifiers: `import x from 'm'`, `import { a, b } from 'm'`,
+# `import type { T } from 'm'`, `export * from 'm'`, `import 'm'` (side
+# effect), and the call forms `import('m')` / `require('m')`. Multi-line named
+# imports are covered: the clause between keyword and `from` may span lines.
+JS_IMPORT_RE = _re.compile(
+    r"""(?:^|[\s;}])(?:import|export)\s+(?:type\s+)?(?:[\w*${}\s,]+?\s+from\s+)?['"]([^'"\n]+)['"]"""
+    r"""|\bimport\s*\(\s*['"]([^'"\n]+)['"]\s*\)"""
+    r"""|\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)""",
+    _re.MULTILINE,
+)
+
 
 class FileProcessor:
     """
@@ -239,12 +252,18 @@ class FileProcessor:
                 if imp:
                     imports.append(imp)
 
-        elif language in ("javascript", "typescript", "svelte"):
-            for match in re.finditer(
-                r"(?:import|require)\s*\(?['\"]([^'\"]+)['\"]",
-                content
-            ):
-                imports.append(match.group(1))
+        elif language in ("javascript", "typescript", "svelte", "vue"):
+            # Until 2026-12-05 this matched only `import 'x'`, `import('x')`
+            # and `require('x')` -- never `import { a } from 'x'`, which is
+            # nearly every import -- so most JS/TS/Svelte files stored none and
+            # likely_cochange had no graph for them. Order of first appearance,
+            # de-duplicated, so the cap below keeps distinct modules.
+            seen = set()
+            for match in JS_IMPORT_RE.finditer(content):
+                spec = match.group(1) or match.group(2) or match.group(3)
+                if spec and spec not in seen:
+                    seen.add(spec)
+                    imports.append(spec)
 
         elif language == "java":
             for match in re.finditer(
@@ -269,7 +288,9 @@ class FileProcessor:
             ):
                 imports.append(match.group(1))
 
-        return imports[:30]  # Limit
+        # Cap per file. 30 used to truncate large Svelte pages and Django views,
+        # which drops real edges from the likely_cochange import graph.
+        return imports[:80]
 
     def semantic_chunk_to_symbol_ref(self, chunk: SemanticChunk) -> SymbolRef:
         """
