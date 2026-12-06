@@ -175,11 +175,13 @@ class WorkerConfig(BaseSettings):
     # amortised over hours of batch work.
     llm_chunker_model: str = os.getenv("LLM_CHUNKER_MODEL", "structured")
     # Send the chunker's top-level-array schemas wrapped as {"items": [...]} and
-    # unwrap the reply. Off by default. Ollama 0.40.21 + qwen4:35b-a3b emits `[]`
-    # as its first and only token under any top-level array json_schema, so
-    # without this every call looks like "nothing found" (2026-12-05). Object-
-    # wrapped schemas decode normally. Remove once Ollama fixes it.
-    llm_chunker_wrap_array_schema: bool = os.getenv("LLM_CHUNKER_WRAP_ARRAY_SCHEMA", "0") == "1"
+    # unwrap the reply. On by default. Qwen4 collapses a top-level array
+    # json_schema to `[]` on any server: Ollama and oMLX both gave 0 chunks from
+    # 5 files unwrapped and 28 wrapped (2026-12-05). Object-wrapped schemas
+    # decode normally on every model we serve, so wrapping costs nothing for
+    # the others. It is set here, not in the gitignored .env, so it survives a
+    # rebuilt .env and is reviewed. LLM_CHUNKER_WRAP_ARRAY_SCHEMA=0 turns it off.
+    llm_chunker_wrap_array_schema: bool = os.getenv("LLM_CHUNKER_WRAP_ARRAY_SCHEMA", "1") == "1"
 
     # Per-request LLM timeout. This has to cover *queue* time, not just generation:
     # max_concurrent_files (10) exceeds the server's per-model concurrency
