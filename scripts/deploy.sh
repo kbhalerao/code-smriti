@@ -104,7 +104,7 @@ else
   changed=ALL; say "no live record yet: treating everything as changed"
 fi
 has() { [ "$changed" = ALL ] || echo "$changed" | grep -qE "$1"; }
-api=0; gw=0
+api=0; gw=0; gw_done=
 has '^(services/api-server/|lib/code-fetcher/|docker-compose\.yml$)' && api=1
 has '^services/api-gateway/nginx\.conf$' && gw=1
 has '^(scripts/|services/ingestion-worker/)' && say "ingestion / ensure_stack changes: launchd reads this tree on its next run; nothing to restart"
@@ -138,13 +138,14 @@ $out"
     [ "$i" = 30 ] && die "gateway not answering 30 s after restart"
     sleep 1
   done
+  gw_done=1
 fi
 
 if [ "$api" = 1 ]; then
   say "api-server: rebuilding (log: $BUILDLOG)"
   mkdir -p "$(dirname "$BUILDLOG")"
   (cd "$REPO" && to 1200 docker-compose up -d --build --no-deps api-server) >"$BUILDLOG" 2>&1 ||
-    { tail -20 "$BUILDLOG" >&2; die "api-server rebuild failed"; }
+    { tail -20 "$BUILDLOG" >&2; die "api-server rebuild failed${gw_done:+ (the gateway was ALREADY restarted at $(git rev-parse --short HEAD); the box is half-deployed)}"; }
   for i in $(seq 1 60); do
     [ "$(curl -s -o /dev/null -w '%{http_code}' -m 5 -H 'Host: smriti.agsci.com' "${LAN[@]}" "$GW/health")" = 200 ] && break
     [ "$i" = 60 ] && die "smriti /health not 200 within 60 s of the rebuild"
