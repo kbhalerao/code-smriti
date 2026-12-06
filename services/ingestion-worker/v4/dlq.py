@@ -53,6 +53,10 @@ DEFAULT_MAX_ENTRIES_PER_RUN = 200
 MAX_REPLAY_ATTEMPTS = int(os.getenv("DLQ_MAX_REPLAY_ATTEMPTS", "3"))
 
 
+# Set on an entry once a cos task has been filed for it (scripts/dlq_tasks.py).
+TASK_FIELDS = ("cos_task_id", "task_filed_at")
+
+
 def is_exhausted(entry: dict) -> bool:
     """Whether an entry has used its automatic replays and needs a person."""
     return entry.get("replay_attempts", 0) >= MAX_REPLAY_ATTEMPTS
@@ -117,6 +121,12 @@ class DeadLetterQueue:
                     ),
                     "last_seen": now,
                 }
+                # A filed cos task belongs to the entry, not to one failure of
+                # it: re-recording must not lose it, or the next daily pass
+                # would file a duplicate task for the same broken file.
+                for key in TASK_FIELDS:
+                    if (existing or {}).get(key):
+                        doc[key] = existing[key]
                 self.cb.collection.upsert(doc_id, doc)
                 written += 1
                 self._written_this_run += 1
@@ -156,6 +166,28 @@ class DeadLetterQueue:
         if removed:
             logger.info(f"Cleared {removed} resolved DLQ entry/entries for {repo_id}")
         return removed
+
+    def mark_task_filed(self, doc_id: str, task_id: str) -> bool:
+        """Record on an entry that a cos task now tracks it."""
+        try:
+            doc = self._get(doc_id)
+            if doc is None:
+                return False
+            doc["cos_task_id"] = task_id
+            doc["task_filed_at"] = datetime.now().isoformat()
+            self.cb.collection.upsert(doc_id, doc)
+            return True
+        except Exception as e:
+            logger.error(f"Could not mark DLQ entry {doc_id} as tasked: {e}")
+            return False
+
+    def remove_entry(self, doc_id: str) -> bool:
+        """Drop one entry by id (its file no longer exists, so nothing can fail)."""
+        try:
+            self.cb.collection.remove(doc_id)
+            return True
+        except Exception:
+            return False
 
     # --- reading ----------------------------------------------------------
 

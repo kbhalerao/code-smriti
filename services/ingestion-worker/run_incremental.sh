@@ -375,6 +375,19 @@ if [[ "$RUN_STAGE" == "report" ]]; then
     elif [[ $REPLAY_EXIT -ne 0 ]]; then
         echo "Dead-letter replay exited $REPLAY_EXIT; continuing." >> "$LOG_FILE"
     fi
+
+    # One cos task per file whose replays are exhausted (usually too large to
+    # index, so it has to be split), and drop entries whose file is gone. Filed
+    # once per file; capped per run. See scripts/dlq_tasks.py.
+    echo "Filing cos tasks for exhausted dead-letter entries..." >> "$LOG_FILE"
+    set +e
+    run_with_timeout 900 dlq-tasks \
+        "$PYTHON" -u "$SCRIPT_DIR/scripts/dlq_tasks.py" --apply
+    TASKS_EXIT=$?
+    set -e
+    if [[ $TASKS_EXIT -ne 0 ]]; then
+        echo "Dead-letter task filing exited $TASKS_EXIT; continuing." >> "$LOG_FILE"
+    fi
 fi
 
 # --- KPI dashboard ---------------------------------------------------------
