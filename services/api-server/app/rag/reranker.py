@@ -49,7 +49,7 @@ from loguru import logger
 from app.rag.models import SearchResult
 
 
-DEFAULT_RERANK_URL = "http://host.docker.internal:11435/rerank"
+DEFAULT_RERANK_URL = "http://host.docker.internal:11434/rerank"  # llm-meter, which routes to oMLX
 
 
 class CrossEncoderReranker:
