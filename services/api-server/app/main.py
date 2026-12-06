@@ -13,11 +13,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 
 from .config import settings
+from . import llm_identity
 from .database import close_cluster
 from .http_client import close_http_client, get_http_client
 from .errors import embedding_unavailable_handler
 from .rag.embedding import EmbeddingServiceError, assert_corpus_matches, probe_embedder
 
+# Name every LLM call from the API to the meter (llm_identity.py).
+llm_identity.install("smriti-api")
 
 # Configure logging
 logger.remove()  # Remove default handler

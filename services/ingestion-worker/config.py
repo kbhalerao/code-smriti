@@ -312,3 +312,10 @@ class WorkerConfig(BaseSettings):
         env_file = ".env"
         case_sensitive = False
         extra = 'ignore'  # Ignore extra env vars (e.g., MCP server configs)
+
+
+# Name every LLM call from the worker and its scripts to the meter (llm_identity.py).
+# config is imported by every entry point, so this covers new call sites too.
+import llm_identity  # noqa: E402
+
+llm_identity.install("smriti-ingest")
