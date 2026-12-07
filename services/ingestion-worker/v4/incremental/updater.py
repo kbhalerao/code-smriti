@@ -281,11 +281,11 @@ class IncrementalUpdater:
         also what makes the file list it publishes exact rather than a guess that
         origin/HEAD may already have moved past.
         """
-        logger.info(f"\nPlanning {repo_id}")
+        logger.info(f"Planning {repo_id}")
 
         # 0. Check exclusion list
         if repo_id in self.exclusions:
-            logger.info(f"  Skipping - excluded in config")
+            logger.info(f"  {repo_id}: Skipping - excluded in config")
             return RepoPlan(repo_id=repo_id, action=ACTION_NONE,
                             status=STATUS_EXCLUDED, reason='in_exclusion_list')
 
@@ -319,27 +319,27 @@ class IncrementalUpdater:
             stored_commit = self.repo_lifecycle.get_stored_commit(repo_id)
 
         if not origin_head:
-            logger.info(f"  Empty repo - no branches found")
+            logger.info(f"  {repo_id}: Empty repo - no branches found")
             return RepoPlan(repo_id=repo_id, action=ACTION_NONE,
                             status=STATUS_EMPTY, reason='no_origin_head')
 
         # 4. Check if update needed
         if stored_commit and local_head == origin_head == stored_commit:
-            logger.info(f"  Skipping - no changes (commit: {stored_commit[:8]})")
+            logger.info(f"  {repo_id}: Skipping - no changes (commit: {stored_commit[:8]})")
             return RepoPlan(repo_id=repo_id, action=ACTION_NONE, status=STATUS_SKIPPED,
                             reason='no_changes', base_commit=stored_commit,
                             target_commit=origin_head)
 
         # 5. Never ingested — the whole repo is the work.
         if not stored_commit:
-            logger.info(f"  New repo - full ingestion")
+            logger.info(f"  {repo_id}: New repo - full ingestion")
             return RepoPlan(repo_id=repo_id, action=ACTION_CLONE_INGEST,
                             target_commit=origin_head, reason='new_repo')
 
         # 6. Get changed files
         changes = self.git.get_changed_files(repo_path, stored_commit, origin_head)
         if not changes:
-            logger.info(f"  Skipping - no file changes")
+            logger.info(f"  {repo_id}: Skipping - no file changes")
             return RepoPlan(repo_id=repo_id, action=ACTION_NONE, status=STATUS_SKIPPED,
                             reason='no_file_changes', base_commit=stored_commit,
                             target_commit=origin_head)
@@ -384,13 +384,13 @@ class IncrementalUpdater:
         # and made every such repo log an absurd percentage (3 files changed,
         # "150.0%"). Say it directly.
         if corpus_files == 0:
-            logger.info(f"  No documents in corpus - full ingestion ({indexable_changed} indexable changes)")
+            logger.info(f"  {repo_id}: No documents in corpus - full ingestion ({indexable_changed} indexable changes)")
             return RepoPlan(action=ACTION_REBUILD, corpus_files=corpus_files,
                             rebuild_reason='empty_corpus', **base)
 
         change_ratio = indexable_changed / corpus_files
         if change_ratio > self.threshold:
-            logger.info(f"  {indexable_changed} indexable of {changes.total_changed} changed files "
+            logger.info(f"  {repo_id}: {indexable_changed} indexable of {changes.total_changed} changed files "
                         f"({change_ratio:.1%} of {corpus_files}) > {self.threshold:.0%} threshold "
                         f"- full re-ingestion")
             return RepoPlan(action=ACTION_REBUILD, corpus_files=corpus_files,
@@ -511,6 +511,14 @@ class IncrementalUpdater:
                     if owns_loop:
                         loop.close()
                 self._dead_letter_rebuild_failures(repo_id, origin_head)
+                # The rebuild regenerates code documents only. Docs and specs
+                # survive it now, so the range's doc changes are applied here,
+                # exactly as an incremental would.
+                for file_path in docs_deleted:
+                    self.repo_lifecycle.delete_doc_chunks(repo_id, file_path, self.dry_run)
+                if docs_to_process:
+                    self._process_doc_changes(repo_id, repo_path, docs_to_process, docs_deleted,
+                                              None if owns_loop else loop)
                 # Ingest new commits since last stored
                 self._ingest_commits(repo_id, repo_path, since_commit=stored_commit)
             return UpdateResult(

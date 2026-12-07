@@ -19,7 +19,7 @@ import os
 import asyncio
 import subprocess
 from pathlib import Path
-from typing import Callable, List, Dict, Optional, Tuple
+from typing import Callable, List, Dict, Optional, Set, Tuple
 from datetime import datetime
 
 from loguru import logger
@@ -549,46 +549,58 @@ class V4Pipeline:
 
         return counts
 
-    def delete_v3_documents(self, repo_id: str) -> int:
-        """
-        Delete all V3 documents for a repository.
+    # What a rebuild regenerates, and so the only types it may replace. Everything
+    # else keyed by repo_id has another owner and is NOT rebuilt here: commit_index
+    # (history; a rebuild re-ingests only new commits), document/spec (the doc
+    # ingester), repo_bdr (the weekly BDR job), ingestion_dlq and the queue.
+    # Deleting those by repo_id is how a rebuild used to erase a repo's commit
+    # history and its docs. code_chunk/commit_chunk are V3 leftovers.
+    REBUILT_TYPES = (
+        "file_index", "symbol_index", "semantic_unit", "module_summary",
+        "repo_summary", "code_chunk", "commit_chunk",
+    )
 
-        V3 documents have type in ['code_chunk', 'document', 'commit_chunk',
-        'repo_summary', 'module_summary', 'file_index'].
+    def replace_previous_generation(
+        self, repo_id: str, keep_ids: Set[str], protect_paths: Set[str]
+    ) -> int:
+        """Delete the repo's rebuilt-type documents that this rebuild did not write.
+
+        Runs AFTER the new generation is stored, so the repo is never absent from
+        the corpus: before, a rebuild deleted first and stored at the end, and a
+        run killed in between (a watchdog, a crash) left the repo empty. Ids are
+        derived from location, so an unchanged file's documents were overwritten in
+        place and are in `keep_ids`; what remains is renamed, deleted or vanished
+        symbols and regions. Documents of `protect_paths`, files that were
+        discovered but produced nothing this run, are kept: a stale summary beats
+        none, and the DLQ will retry them.
         """
         if self.dry_run or not self.storage:
-            logger.info("Dry run mode, skipping V3 deletion")
             return 0
-
+        from couchbase.options import QueryOptions
+        query = f"""
+            DELETE FROM `{config.couchbase_bucket}`
+            WHERE repo_id = $repo_id
+              AND type IN $types
+              AND META().id NOT IN $keep
+              AND (file_path IS NOT VALUED OR file_path NOT IN $protect)
+        """
         try:
-            # Count existing documents
-            count_query = f"""
-                SELECT COUNT(*) as count
-                FROM `{config.couchbase_bucket}`
-                WHERE repo_id = $repo_id
-            """
-            result = self.storage.cluster.query(count_query, repo_id=repo_id)
-            rows = list(result)
-            count = rows[0]['count'] if rows else 0
-
-            if count == 0:
-                return 0
-
-            # Delete all documents for this repo
-            delete_query = f"""
-                DELETE FROM `{config.couchbase_bucket}`
-                WHERE repo_id = $repo_id
-            """
-            # N1QL executes lazily — the result MUST be consumed or the DELETE
-            # never reaches the server (same pitfall fixed in the incremental
-            # summary path). Otherwise delete_existing=True silently no-ops.
-            _ = list(self.storage.cluster.query(delete_query, repo_id=repo_id))
-
-            logger.info(f"Deleted {count} V3 documents for {repo_id}")
-            return count
-
+            result = self.storage.cluster.query(query, QueryOptions(named_parameters={
+                "repo_id": repo_id, "types": list(self.REBUILT_TYPES),
+                "keep": sorted(keep_ids), "protect": sorted(protect_paths),
+            }))
+            _ = list(result)  # N1QL is lazy: an unconsumed DELETE never runs
+            try:
+                metrics = result.metadata().metrics()
+                n = metrics.mutation_count() if metrics else 0
+            except Exception:
+                n = 0
+            logger.info(f"Replaced previous generation of {repo_id}: {n} stale documents removed")
+            return n
         except Exception as e:
-            logger.error(f"Error deleting V3 documents: {e}")
+            # Leaves stale documents beside the new ones; the next rebuild or
+            # reconcile_symbol_documents.py removes them. Never worse than empty.
+            logger.error(f"Error removing the previous generation of {repo_id}: {e}")
             return 0
 
     async def ingest_repository(
@@ -605,7 +617,8 @@ class V4Pipeline:
         Args:
             repo_path: Path to the repository
             repo_id: Repository identifier (owner/name)
-            delete_existing: Whether to delete existing documents first
+            delete_existing: Replace the previous generation once the new one is
+                stored (see replace_previous_generation). Nothing is deleted first.
             file_concurrency: Number of concurrent file processors
 
         Returns:
@@ -620,15 +633,14 @@ class V4Pipeline:
             commit_hash = "unknown"
             logger.warning("Could not determine commit hash, using 'unknown'")
 
-        # Delete existing documents if requested
-        if delete_existing:
-            deleted = self.delete_v3_documents(repo_id)
-            logger.info(f"Cleaned up {deleted} existing documents")
-
         # Phase 1: Discover files
         files = self.discover_files(repo_path)
         if not files:
             logger.warning(f"No code files found in {repo_path}")
+            # A true state, not a failure: the repo no longer holds code, so its
+            # previous code documents are all stale.
+            if delete_existing:
+                self.replace_previous_generation(repo_id, set(), set())
             return {"error": "No code files found"}
 
         # Phase 2: Process files
@@ -669,6 +681,19 @@ class V4Pipeline:
             repo_summary=repo_summary,
             semantic_units=semantic_units,
         )
+
+        # Phase 6: Swap. Only now that the new generation is stored does the old
+        # one go, and only the documents the new one did not overwrite.
+        if delete_existing:
+            keep = {d.document_id for d in file_indices}
+            keep |= {d.document_id for d in symbol_indices}
+            keep |= {d.document_id for d in (semantic_units or [])}
+            keep |= {d.document_id for d in module_summaries}
+            if repo_summary is not None:
+                keep.add(repo_summary.document_id)
+            processed = {f.file_path for f in file_indices}
+            discovered = {str(p.relative_to(repo_path)) for p in files}
+            self.replace_previous_generation(repo_id, keep, discovered - processed)
 
         # End tracking
         self.quality_tracker.end_run()

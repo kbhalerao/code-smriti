@@ -654,14 +654,27 @@ point was set absurdly early: 41% of change-bearing repos were rebuilt whole, 58
 of those for a change under 20%. Of 308 historical rebuilds, 207 (67%) become
 incrementals at 0.5, before the numerator fix moves more.
 
-**A rebuild is also an availability hole, which is the part that is easy to
-miss.** `ingest_repository` deletes the repo's documents before it writes new
-ones, so for the hours it runs the repo is not in the corpus at all —
-farmworthdb spent ~3 hours rebuilding 622 files to absorb 39 changed ones, and
-was absent from search throughout. A run killed inside that window loses the repo
-outright, which is exactly what happened to wanderers-return on 2026-08-21.
-Raising the threshold reduces how often that window is entered; it does not close
-it. Closing it means writing the new generation and swapping, and is still open.
+**A rebuild writes first and swaps after (since 2026-12-07).** `ingest_repository`
+used to delete every document with the repo's `repo_id` before writing new ones.
+That did two kinds of damage:
+
+- **The repo was absent from search while the rebuild ran.** farmworthdb spent
+  ~3 hours rebuilding 622 files to absorb 39 changed ones. A run killed in that
+  window lost the repo outright: wanderers-return on 2026-08-21, and kaiycee at
+  the 6 h drain cap on 2026-12-06.
+- **It deleted documents that the rebuild does not recreate.** These were commit
+  history (the rebuild re-ingests only commits since the stored one), docs,
+  specs, BDR and dead-letter entries.
+
+Now the new generation is stored first. `replace_previous_generation` then
+deletes only the `REBUILT_TYPES` documents (file, symbol, semantic unit, module
+and repo summaries) whose ids this run did not write. Ids derive from location,
+so unchanged files are overwritten in place. A file that was discovered but
+produced nothing keeps its previous documents, and its DLQ entry retries it. A
+rebuild that processes nothing deletes nothing. A rebuild also applies the doc
+and spec changes in its commit range, as an incremental would. Repos rebuilt
+before this date may be missing older `commit_index` history. That is lost
+data, not a stale view, and needs a commit backfill.
 
 Drift is what full re-ingestion legitimately clears, and it accumulates with the
 *number* of incremental updates, not the size of any one of them — so a churn

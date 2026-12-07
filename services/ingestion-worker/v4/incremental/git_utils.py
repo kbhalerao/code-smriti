@@ -125,17 +125,17 @@ class GitOperations:
 
             result = GitOperations._run(repo_path, ['git', 'fetch', 'origin'])
             if result.returncode != 0:
-                logger.warning(f"Git fetch failed: {result.stderr.strip()}")
+                logger.warning(f"{repo_path.name}: git fetch failed: {result.stderr.strip()}")
                 return False
 
             # Non-fatal: a repo with no default branch on the remote still fetches.
             head = GitOperations._run(repo_path, ['git', 'remote', 'set-head', 'origin', '-a'])
             if head.returncode != 0:
-                logger.debug(f"Could not refresh origin/HEAD: {head.stderr.strip()}")
+                logger.debug(f"{repo_path.name}: could not refresh origin/HEAD: {head.stderr.strip()}")
 
             return True
         except Exception as e:
-            logger.warning(f"Git fetch failed: {e}")
+            logger.warning(f"{repo_path.name}: git fetch failed: {e}")
             return False
 
     @staticmethod
@@ -223,11 +223,11 @@ class GitOperations:
             # survived from January to August.
             if before_branch != branch:
                 logger.warning(
-                    f"  Worktree re-anchored: {before_branch}@{(before or '?')[:8]} "
+                    f"  {repo_path.name}: worktree re-anchored: {before_branch}@{(before or '?')[:8]} "
                     f"-> {branch}@{(after or '?')[:8]}"
                 )
             elif before != after:
-                logger.info(f"  Advanced {branch}: {(before or '?')[:8]} -> {(after or '?')[:8]}")
+                logger.info(f"  {repo_path.name}: advanced {branch}: {(before or '?')[:8]} -> {(after or '?')[:8]}")
 
             return after
 
@@ -302,7 +302,7 @@ class GitOperations:
             )
 
             if result.returncode != 0:
-                logger.warning(f"Git diff failed: {result.stderr}")
+                logger.warning(f"{repo_path.name}: git diff failed: {result.stderr}")
                 return ChangeSet([], [], [])
 
             added, modified, deleted = [], [], []
@@ -331,7 +331,7 @@ class GitOperations:
             return ChangeSet(added, modified, deleted)
 
         except Exception as e:
-            logger.error(f"Error getting changed files: {e}")
+            logger.error(f"{repo_path.name}: error getting changed files: {e}")
             return ChangeSet([], [], [])
 
     @staticmethod
