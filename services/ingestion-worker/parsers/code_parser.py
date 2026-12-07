@@ -1,3 +1,4 @@
+import fnmatch
 import hashlib
 from pathlib import Path
 from typing import List, Dict, Optional
@@ -19,6 +20,61 @@ from config import WorkerConfig
 config = WorkerConfig()
 
 
+
+# --- .smritiignore ----------------------------------------------------------
+# A repo can opt files out of ingestion by committing a `.smritiignore` at its
+# root: one pattern per line, `#` comments, paths relative to the repo root.
+#   path/to/file.py     exact path (fnmatch globs allowed: docs/*.html)
+#   generated/          a directory and everything under it
+#   *.snap              no slash: matched against the file name anywhere
+# The repo owns the decision (e.g. a file deployed as one artifact that must
+# not be split), so it lives with the repo rather than in code-smriti config.
+SMRITIIGNORE = ".smritiignore"
+_ignore_cache: Dict[str, tuple] = {}
+
+
+def _ignore_patterns(root: Path) -> List[str]:
+    f = root / SMRITIIGNORE
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        return []
+    hit = _ignore_cache.get(str(root))
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        lines = f.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    pats = [l.strip() for l in lines if l.strip() and not l.strip().startswith("#")]
+    _ignore_cache[str(root)] = (mtime, pats)
+    return pats
+
+
+def ignored_by_repo(file_path: Path, repos_root: Optional[Path] = None) -> bool:
+    """True if the file's repo lists it in its .smritiignore. Only absolute
+    paths under the clone root can be resolved to a repo."""
+    base = Path(repos_root or config.repos_path)
+    try:
+        rel = file_path.relative_to(base)
+    except ValueError:
+        return False
+    if len(rel.parts) < 2:
+        return False
+    root, inner = base / rel.parts[0], "/".join(rel.parts[1:])
+    for pat in _ignore_patterns(root):
+        pat = pat.lstrip("/")
+        if pat.endswith("/"):
+            if inner.startswith(pat) or fnmatch.fnmatch(inner, pat + "*"):
+                return True
+        elif "/" in pat:
+            if fnmatch.fnmatch(inner, pat):
+                return True
+        elif fnmatch.fnmatch(file_path.name, pat):
+            return True
+    return False
+
+
 def should_skip_file(file_path: Path) -> bool:
     """
     Check if a file should be skipped during ingestion
@@ -32,6 +88,9 @@ def should_skip_file(file_path: Path) -> bool:
     """
     path_str = str(file_path)
     file_name = file_path.name
+
+    if ignored_by_repo(file_path):
+        return True
 
     # Skip minified files by extension
     if file_name.endswith('.min.js') or file_name.endswith('.min.css'):
