@@ -21,3 +21,22 @@ def test_test_fixtures_are_skipped(path):
 ])
 def test_neighbours_are_not_skipped(path):
     assert not should_skip_file(Path(path))
+
+
+@pytest.mark.parametrize("path", [
+    "/repos/kbhalerao_kaiycee/concepts/client-file-v9/Main.dc.html",
+    "/repos/kbhalerao_kaiycee/concepts/sandbox/src/app.js",
+    "concepts/onboarding/walkthrough.html",
+    "/repos/kbhalerao_SoilAction/design/CabMaps.dc.html",
+])
+def test_design_mockups_are_skipped(path):
+    assert should_skip_file(Path(path))
+
+
+@pytest.mark.parametrize("path", [
+    "/repos/o_r/design/tokens.css",
+    "/repos/o_r/app/concepts.py",             # a module named concepts, not the directory
+    "/repos/o_r/templates/main.html",
+])
+def test_mockup_neighbours_are_not_skipped(path):
+    assert not should_skip_file(Path(path))

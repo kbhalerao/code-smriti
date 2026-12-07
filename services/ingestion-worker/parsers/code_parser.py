@@ -64,6 +64,15 @@ def should_skip_file(file_path: Path) -> bool:
            for d in ('tests/fixtures', 'test/fixtures')):
         return True
 
+    # Skip design mockups: exported design canvases (*.dc.html) and kaiycee's
+    # concepts/ tree. They are 100KB-3MB of generated HTML; on 2026-12-06 they
+    # were most of the 77 files kaiycee's full re-ingest retried, each running
+    # out the file budget, and indexed they help no code search.
+    if file_name.endswith('.dc.html'):
+        return True
+    if '/concepts/' in path_str or path_str.startswith('concepts/'):
+        return True
+
     # Skip generated files
     if 'generated' in file_name.lower() or 'codegen' in file_name.lower():
         return True
