@@ -208,11 +208,16 @@ def _pass(name: str) -> EnrichmentPass:
 
 
 def _chunk_json(name: str) -> str:
+    # The chunker wraps its array schema in {"items": [...]} by default
+    # (config.llm_chunker_wrap_array_schema), so replies arrive in that shape.
     return (
-        '[{"type": "business_logic", "name": "%s", "content": "x", '
+        '{"items": [{"type": "business_logic", "name": "%s", "content": "x", '
         '"start_line": 1, "end_line": 2, "purpose": "p", '
-        '"related_symbols": [], "tags": [], "confidence": 0.9}]' % name
+        '"related_symbols": [], "tags": [], "confidence": 0.9}]}' % name
     )
+
+
+_EMPTY = '{"items": []}'
 
 
 class TestAnalyzeFilePartialResults:
@@ -283,8 +288,8 @@ class TestAnalyzeFilePartialResults:
 
     def test_all_passes_empty_is_not_a_failure(self):
         chunker = FakeChunker([
-            FakeResponse(_message("[]")),
-            FakeResponse(_message("[]")),
+            FakeResponse(_message(_EMPTY)),
+            FakeResponse(_message(_EMPTY)),
         ])
 
         chunks = asyncio.run(asyncio.wait_for(
