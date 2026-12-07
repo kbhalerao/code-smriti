@@ -201,7 +201,11 @@ class WorkerConfig(BaseSettings):
     # Commit sizing for billing (v4/incremental/commit_sizing.py). Results go to
     # code_kosha.billing.commit_size, never the _default collection.
     commit_sizing_enabled: bool = os.getenv("COMMIT_SIZING_ENABLED", "true").lower() in ("1", "true", "yes")
-    commit_size_url: str = os.getenv("COMMIT_SIZE_URL", "http://macstudio.home.arpa:11434/v1/systemone")
+    # Loopback, not macstudio.home.arpa: llm-meter listens on 127.0.0.1 only
+    # (METER_LISTEN_HOST), and the LAN name was refused from 2026-12-05.
+    commit_size_url: str = os.getenv(
+        "COMMIT_SIZE_URL",
+        os.getenv("LLM_BASE_URL", "http://localhost:11434").rstrip("/") + "/v1/systemone")
     commit_size_model: str = os.getenv("COMMIT_SIZE_MODEL", "d1:3b")
     commit_size_timeout_seconds: float = float(os.getenv("COMMIT_SIZE_TIMEOUT_SECONDS", "120"))
     # Retry window: commits this recent on the indexed tip are re-checked (a KV
