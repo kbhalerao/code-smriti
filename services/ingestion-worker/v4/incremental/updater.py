@@ -511,6 +511,14 @@ class IncrementalUpdater:
                     if owns_loop:
                         loop.close()
                 self._dead_letter_rebuild_failures(repo_id, origin_head)
+                # The rebuild regenerates code documents only. Docs and specs
+                # survive it now, so the range's doc changes are applied here,
+                # exactly as an incremental would.
+                for file_path in docs_deleted:
+                    self.repo_lifecycle.delete_doc_chunks(repo_id, file_path, self.dry_run)
+                if docs_to_process:
+                    self._process_doc_changes(repo_id, repo_path, docs_to_process, docs_deleted,
+                                              None if owns_loop else loop)
                 # Ingest new commits since last stored
                 self._ingest_commits(repo_id, repo_path, since_commit=stored_commit)
             return UpdateResult(
