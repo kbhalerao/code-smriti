@@ -53,7 +53,6 @@ export TOKENIZERS_PARALLELISM=false
 # observed full pass was ~6h45m — so the cap only has to beat the 24h gap to the
 # next scheduled run, not the typical runtime. Override in .env if needed.
 INGEST_TIMEOUT_SECS="${INGEST_TIMEOUT_SECS:-36000}"   # 10h
-KPI_TIMEOUT_SECS="${KPI_TIMEOUT_SECS:-900}"           # 15m
 SIZE_TIMEOUT_SECS="${SIZE_TIMEOUT_SECS:-3600}"         # 1h; billing commit-size retry sweep
 DIGEST_TIMEOUT_SECS="${DIGEST_TIMEOUT_SECS:-1800}"    # 30m
 REPLAY_TIMEOUT_SECS="${REPLAY_TIMEOUT_SECS:-3600}"    # 1h; automatic dead-letter replay
@@ -68,8 +67,8 @@ ALERT_BACKOFF_SECS=( ${ALERT_BACKOFF_SECS:-60 300} )   # before attempts 2 and 3
 ALERT_SPOOL_MAX="${ALERT_SPOOL_MAX:-20}"
 
 # Which stage to run. Set RUN_STAGE=report and this becomes the daily reporting
-# job: KPI, digest and the dead-letter notice, with no ingestion. That is what
-# com.codesmriti.daily calls, because under a five-minute tick those three are
+# job: digest and the dead-letter notice, with no ingestion. That is what
+# com.codesmriti.daily calls, because under a five-minute tick those are
 # the only things left that are genuinely daily — the corpus is kept current by
 # run_tick.sh now.
 #
@@ -390,28 +389,6 @@ if [[ "$RUN_STAGE" == "report" ]]; then
     fi
 fi
 
-# --- KPI dashboard ---------------------------------------------------------
-# Only meaningful off a completed ingestion; regenerating after a failed run
-# would refresh the page timestamp while the underlying data stayed stale.
-if [[ $EXIT_CODE -eq 0 ]]; then
-    echo "Regenerating KPI dashboard..." >> "$LOG_FILE"
-    set +e
-    run_with_timeout "$KPI_TIMEOUT_SECS" kpi \
-        "$PYTHON" -u "$SCRIPT_DIR/scripts/generate_kpi.py"
-    KPI_EXIT=$?
-    set -e
-
-    if [[ $KPI_EXIT -ne 0 ]]; then
-        echo "KPI generation failed (exit $KPI_EXIT)" >> "$LOG_FILE"
-        EXIT_CODE=$KPI_EXIT
-        post_cos_alert \
-            "KPI dashboard generation exited $KPI_EXIT" \
-            "Ingestion succeeded but the KPI dashboard was not regenerated, so landing/kpi.html is stale."
-    fi
-else
-    echo "Skipping KPI regeneration — ingestion did not succeed." >> "$LOG_FILE"
-fi
-
 # --- Daily digest ----------------------------------------------------------
 # Also gated on a successful ingestion: the digest summarizes "the most recent
 # ingestion_run doc", which after a failed run is yesterday's. Posting that
@@ -429,7 +406,7 @@ if [[ $EXIT_CODE -eq 0 ]]; then
         echo "Daily digest step exited non-zero ($DIGEST_EXIT); continuing." >> "$LOG_FILE"
         post_cos_alert \
             "daily digest step exited $DIGEST_EXIT" \
-            "Ingestion and KPI generation succeeded, but the digest could not be generated or posted."
+            "Ingestion succeeded, but the digest could not be generated or posted."
     fi
 else
     echo "Skipping daily digest — ingestion did not succeed." >> "$LOG_FILE"

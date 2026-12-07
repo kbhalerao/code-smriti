@@ -49,6 +49,7 @@ from .jobs.routes import router as jobs_router
 from .search.routes import router as search_router
 from .chat.routes import router as chat_router
 from .inspect.routes import router as inspect_router
+from .reports.routes import digest_router, velocity_router
 
 
 @asynccontextmanager
@@ -118,6 +119,8 @@ app.include_router(jobs_router, prefix="/api/jobs", tags=["Jobs"])
 app.include_router(search_router, prefix="/api/search", tags=["Search"])
 app.include_router(chat_router, prefix="/api")
 app.include_router(inspect_router, prefix="/api/inspect", tags=["Inspect"])
+app.include_router(velocity_router, prefix="/api/kpi", tags=["Reports"])
+app.include_router(digest_router, prefix="/api/digest", tags=["Reports"])
 
 
 @app.get("/health")
