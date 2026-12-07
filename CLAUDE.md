@@ -411,52 +411,32 @@ post-filters on 8.0.3. It takes a global top-k and intersects it, so a
 selective filter starves and scores come back flat. Build every request with
 `services/api-server/app/rag/fts.py:knn_request`.
 
-## Landing Page and the KPI Dashboard
+## Landing Page, and commit metrics for cos
 
 `landing/` is served unauthenticated at `location /` on the smriti.agsci.com
-vhost, which is public.
+vhost, which is public. `index.html` is the technical brief. It was scrubbed for
+public release (`d294bb19`) and its only external references are to this
+project's own public repository. Keep it that way.
 
-`index.html` is the technical brief. It was scrubbed for public release
-(`d294bb19`) and its only external references are to this project's own public
-repository. Keep it that way.
+`kpi.html` was retired on 2026-12-06 (cos's `/velocity` replaced it).
+`generate_kpi.py` is gone, and the gateway answers `/kpi.html` with a 301 to
+`https://cos.agsci.com/velocity`. A stale generated copy may still sit untracked
+in `landing/`; the exact-match location means it is never served.
 
-`kpi.html` is generated into the same directory by `scripts/generate_kpi.py` and
-was never part of that review. It tabulates repository names against commit
-counts — client identities and their relative activity. As of 2026-08-19 it is
-restricted to the LAN by an exact-match location in the gateway:
+The data moved behind the API, for cos to read with the caller's bearer
+(`app/reports/routes.py`):
 
-```nginx
-location = /kpi.html {
-    if ($lan_only = 0) { return 404; }
-    root /usr/share/nginx/html;
-}
-```
+- `GET /api/kpi/velocity?weeks=26`: weekly commits and lines per repo. Merge
+  commits are excluded, and bots are excluded **by rule** (`name[bot]`, or a
+  local part ending in `bot`), not by a list of people. Agent-authored commits
+  (Claude, Copilot) count as work.
+- `GET /api/digest/changes?repos=a,b&since=&until=`: commits in the window
+  and each changed file's current summary, for cos's weekly digest.
 
-Two things about that guard:
-
-- It uses `$lan_only`, **not** `$llm_allowed`. The latter includes
-  `allowlist.conf`, which names third-party production infrastructure, and pairs
-  with a shared secret. Both are correct for inference endpoints and wrong for a
-  page listing client repositories.
-- It returns 404 rather than 403, so an off-LAN caller does not learn the page
-  exists.
-
-The dashboard regenerates on every incremental run, so deleting the file does not
-keep it deleted — the gateway rule is what holds. If a genuinely public metrics
-page is ever wanted, `generate_kpi.py` needs to emit aliases or hashes instead of
-repository names; the restriction is a containment, not a fix.
-
-Testing it needs a LAN address, because requests from the host arrive NAT'd
-through the Docker bridge as 172.28.0.1 and are correctly refused:
-
-```bash
-curl -o /dev/null -w '%{http_code}\n' -H 'Host: smriti.agsci.com' http://localhost/kpi.html          # 404
-curl -o /dev/null -w '%{http_code}\n' -H 'Host: smriti.agsci.com' \
-     -H 'X-Forwarded-For: 192.168.11.29' http://localhost/kpi.html                                    # 200
-```
-
-Editing `nginx.conf` requires `docker-compose restart api-gateway`, never just a
-reload — see the single-file bind mount note above.
+Both are **admin only**, where admin means cos's global admin role
+(`chief_of_staff._default.rbac`, `user_role`/`admin`). They tabulate client
+repository names against activity, which is exactly why kpi.html was LAN-only,
+and the API has no scopes: without the gate any token would see them.
 
 ## Scheduled Ingestion (LaunchAgents)
 
@@ -468,7 +448,7 @@ Code ingestion runs automatically via macOS LaunchAgents. Both must remain loade
 |-------|----------|---------|
 | `com.codesmriti.scan` | Every 15 min | Fetch, diff, and queue what needs ingesting. The only half that talks to git. |
 | `com.codesmriti.drain` | Every 5 min | Work the durable queue under the ingestion lock. Never fetches. |
-| `com.codesmriti.daily` | Daily 15:05 | KPI dashboard, digest, dead-letter notice. **No ingestion.** |
+| `com.codesmriti.daily` | Daily 15:05 | Digest, dead-letter replay and tasks, commit-size sweep. **No ingestion.** |
 | `com.codesmriti.bdr` | Weekly Sun 16:00 | BDR (Business Development Records) enrichment |
 
 `com.codesmriti.incremental` — the old single nightly job — is **booted out and
@@ -479,7 +459,7 @@ like it worked and silently do nothing.
 The split is the point. Ingestion is a durable queue worked continuously
 (`docs/INGESTION_QUEUE_DESIGN.md`), so push-to-indexed is bounded at ~15 minutes
 rather than 24 hours, and a watchdog kill costs the one repo in flight instead of
-the whole backlog. What is left that is genuinely *daily* — the KPI page, the
+the whole backlog. What is left that is genuinely *daily* — the
 digest, the DLQ notice — is `run_incremental.sh` with `RUN_STAGE=report`.
 
 Both cadences matter for different reasons. The drain is frequent because it is
@@ -535,13 +515,11 @@ The real freshness check is the data, not launchd: compare the newest
 # Run incremental ingestion now
 cd services/ingestion-worker && ./run_incremental.sh
 
-# Regenerate KPI dashboard only
-cd services/ingestion-worker && uv run python scripts/generate_kpi.py
 ```
 
 ### Troubleshooting
 
-If KPI page stops updating (or the daily CoS digest stops arriving — same
+If the daily CoS digest stops arriving (same
 pipeline, same causes):
 1. Check for a **wedged run** first, per "Checking Status" above. A hung
    instance blocks all later runs while still reporting exit 0.
@@ -550,7 +528,7 @@ pipeline, same causes):
 4. Common issue: subprocess calls must use `sys.executable`, not bare `python`
 
 `run_incremental.sh` bounds every step with a wall-clock watchdog
-(`INGEST_TIMEOUT_SECS`, default 10h; also `KPI_TIMEOUT_SECS`,
+(`INGEST_TIMEOUT_SECS`, default 10h; also
 `DIGEST_TIMEOUT_SECS`), so a wedged run is killed rather than left to suppress
 the schedule. On failure or timeout it posts a high-priority alert note to the
 CoS inbox using the **`cos` CLI** (`cos doc create --type note --priority high
@@ -558,9 +536,9 @@ CoS inbox using the **`cos` CLI** (`cos doc create --type note --priority high
 `~/.config/cos/env` — the wrapper hand-rolls no payload and carries no second
 copy of the token. Note that `cos` lives in `~/.local/bin`, which is *not* on
 the minimal PATH launchd provides, so `run_incremental.sh` adds it explicitly;
-drop that and the alert silently no-ops. KPI regeneration and the digest are
-both skipped when ingestion fails, so a stale dashboard or a digest of
-yesterday's run is never passed off as fresh.
+drop that and the alert silently no-ops. The digest is
+skipped when ingestion fails, so a digest of yesterday's run is never passed
+off as fresh.
 
 **The alert is retried and spooled, because one attempt is not enough.** `cos
 doc create` embeds the note for vector search, and the alert fires immediately
@@ -850,7 +828,7 @@ backstop at budget + `FILE_TIMEOUT_GRACE_SECONDS` (120).
 **The dead-letter queue replays itself.** Entries clear only when their file is
 reprocessed cleanly, and incremental ingestion reprocesses a file only when it
 changes, so nothing used to drain the queue. The daily report stage now runs
-`scripts/replay_dlq.py --auto` before the KPI step, under the ingestion lock
+`scripts/replay_dlq.py --auto` before the digest step, under the ingestion lock
 (held lock = clean skip). Each entry carries `replay_attempts`; the replay
 advances it, an ordinary re-failure does not reset it, and the daily alert lists
 only entries that have used all `DLQ_MAX_REPLAY_ATTEMPTS` (3). `incremental_v4.py
