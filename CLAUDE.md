@@ -596,8 +596,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codesmriti.drain.pli
 ## Commit Sizing (billing)
 
 `v4/incremental/commit_sizing.py` classes each new commit S / M / L with
-`d1:3b` (`/v1/systemone` on :11434) for billing, after the repo's commit is
-banked. The fit from size to hours lives in the StrategicPlanning dashboard, not
+the `decide` role alias (`/v1/systemone` on :11434; d1-2B on oMLX since
+2026-12-06, when `d1:3b` was retired) for billing, after the repo's commit is
+banked. Each record's `model` is the concrete model that answered, not the
+alias, because distributions differ by model. The fit from size to hours lives in the StrategicPlanning dashboard, not
 here. Three decisions that are easy to undo by accident:
 
 - **Storage is `code_kosha.billing.commit_size`, never `_default`.** Six paths

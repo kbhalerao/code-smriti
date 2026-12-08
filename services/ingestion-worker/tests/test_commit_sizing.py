@@ -172,7 +172,7 @@ def _sizer(handler, coll=None, **kw):
 
 def _ok(size="M"):
     def handler(request):
-        return httpx.Response(200, json={"answers": {"choice": {
+        return httpx.Response(200, json={"model": "d1-2B-MLX-8bit", "answers": {"choice": {
             "choice": size, "probabilities": {"S": 0.1, "M": 0.7, "L": 0.2}}}})
     return handler
 
@@ -185,7 +185,7 @@ def test_sizes_and_stores_document(repo):
     doc = s.collection.docs[doc_key("o/r", sha)]
     assert doc["type"] == "commit_size" and doc["size"] == "M"
     assert doc["p"] == {"S": 0.1, "M": 0.7, "L": 0.2}
-    assert doc["model"] == "d1:3b" and doc["repo_id"] == "o/r" and doc["commit_hash"] == sha
+    assert doc["model"] == "d1-2B-MLX-8bit" and doc["repo_id"] == "o/r" and doc["commit_hash"] == sha
     assert "sized_at" in doc and doc["author"] == "t@example.com"
     assert stats.sized == 1 and stats.by_class == {"M": 1}
 

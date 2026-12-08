@@ -2,7 +2,7 @@
 Commit sizing for billing.
 
 Each commit that reaches a repo's default branch is classed S / M / L by the
-`d1:3b` decision model: the work a competent engineer with no AI help would need
+`decide` decision model: the work a competent engineer with no AI help would need
 for the change. A fit against billed hours, done in the StrategicPlanning
 dashboard and not here, turns those classes into standard hours.
 
@@ -63,7 +63,8 @@ CLASSES = ("S", "M", "L")
 # after this many commits in a row, rather than costing a timeout per commit.
 MAX_CONSECUTIVE_FAILURES = 3
 
-# ~16k-token context on d1:3b.
+# Measured on d1-2B (behind `decide`): a full 36,000-char state is ~10.4k tokens
+# and answers in ~2.5s. A smaller context is handled by `_classify_fitting`.
 MAX_STATE_CHARS = 36_000
 
 INSTRUCTIONS = (
@@ -289,7 +290,7 @@ def doc_key(repo_id: str, sha: str) -> str:
 
 
 class CommitSizer:
-    def __init__(self, bucket, url: str, model: str = "d1:3b",
+    def __init__(self, bucket, url: str, model: str = "decide",
                  timeout: float = 120.0, lookback_days: int = 14,
                  repo_globs: Iterable[str] = ("*",),
                  http: Optional[httpx.Client] = None):
@@ -353,7 +354,12 @@ class CommitSizer:
 
     # -- model --
 
-    def classify(self, state: str) -> Tuple[str, Dict[str, float]]:
+    def classify(self, state: str) -> Tuple[str, Dict[str, float], str]:
+        """Return (size, probabilities, the concrete model that answered).
+
+        `self.model` is a role alias and can be repointed, and each model's
+        distributions differ, so the record names what actually answered.
+        """
         body = {
             "model": self.model,
             "state": state,
@@ -370,14 +376,15 @@ class CommitSizer:
             if m:
                 raise ContextTooLong(int(m.group(1)), int(m.group(2)))
         resp.raise_for_status()
-        answer = resp.json()["answers"]["choice"]
+        payload = resp.json()
+        answer = payload["answers"]["choice"]
         size = answer["choice"]
         probs = {k: float(v) for k, v in answer["probabilities"].items()}
         if size not in CLASSES or set(probs) != set(CLASSES):
             raise ValueError(f"unexpected answer: {answer!r}")
-        return size, probs
+        return size, probs, payload.get("model") or self.model
 
-    def _classify_fitting(self, state: str, file_stats: Dict) -> Tuple[str, Dict[str, float]]:
+    def _classify_fitting(self, state: str, file_stats: Dict) -> Tuple[str, Dict[str, float], str]:
         """Classify, shrinking the state in proportion to any context overshoot."""
         for _ in range(3):
             try:
@@ -397,9 +404,9 @@ class CommitSizer:
             message, diff, author, date = commit_payload(repo_path, sha)
             state, file_stats = build_state(message, diff)
             if state is None:
-                size, probs = SIZE_EXCLUDED, {}
+                size, probs, model = SIZE_EXCLUDED, {}, self.model
             else:
-                size, probs = self._classify_fitting(state, file_stats)
+                size, probs, model = self._classify_fitting(state, file_stats)
         except SizingUnavailable:
             raise
         except Exception as e:
@@ -416,7 +423,7 @@ class CommitSizer:
             "author": author,
             "size": size,
             "p": probs,
-            "model": self.model,
+            "model": model,
             "sized_at": datetime.now(timezone.utc).isoformat(),
             "ai": ai_attribution(message),
             **file_stats,

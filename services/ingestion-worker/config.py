@@ -206,7 +206,7 @@ class WorkerConfig(BaseSettings):
     commit_size_url: str = os.getenv(
         "COMMIT_SIZE_URL",
         os.getenv("LLM_BASE_URL", "http://localhost:11434").rstrip("/") + "/v1/systemone")
-    commit_size_model: str = os.getenv("COMMIT_SIZE_MODEL", "d1:3b")
+    commit_size_model: str = os.getenv("COMMIT_SIZE_MODEL", "decide")  # role alias
     commit_size_timeout_seconds: float = float(os.getenv("COMMIT_SIZE_TIMEOUT_SECONDS", "120"))
     # Retry window: commits this recent on the indexed tip are re-checked (a KV
     # exists each) so a failed call is retried. Not a backfill — history older
