@@ -158,7 +158,7 @@ def _verify_pat(token: str) -> Optional[dict]:
 
     # Best-effort last_used_at update; never block auth on it.
     try:
-        touch_api_token(record["id"])
+        touch_api_token(record["id"], record.get("last_used_at"))
     except Exception:
         pass
 

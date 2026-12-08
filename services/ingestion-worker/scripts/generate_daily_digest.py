@@ -21,7 +21,7 @@ import argparse
 import asyncio
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -45,6 +45,14 @@ MAX_COMMITS_IN_PROMPT = 150
 # Per-commit file list truncation — full file lists can be hundreds of paths for
 # vendored / generated diffs.
 MAX_FILES_PER_COMMIT = 5
+
+# A commit must also have been authored within this many days of the window to
+# count. `version.created_at` alone says when a commit document was written, not
+# when the commit landed: the 2026-12-07 history backfill rewrote 26,623 commit
+# documents going back to 2018, and that day's digest built a 746K-char prompt
+# the LLM rejected (400), so it fell back. Two weeks still admits a branch
+# authored earlier and pushed today.
+COMMIT_LOOKBACK_DAYS = 14
 
 # Statuses that mean "this repo actually had ingested changes in this run".
 ACTIVE_STATUSES = {"updated", "full_reingest"}
@@ -114,15 +122,33 @@ def merge_runs(runs: list[dict]) -> dict:
     }
 
 
-def fetch_commits_for_run(cb: CouchbaseClient, repos: list[str], since: str) -> list[dict]:
-    """Pull all commit_index docs ingested during this run.
+def to_utc_iso(ts: str) -> str:
+    """ISO timestamp in UTC, comparable as a string with `version.created_at`
+    (written as UTC with +00:00). `ingestion_run.timestamp` is naive local time,
+    and compared raw it shifted the window by the UTC offset."""
+    dt = datetime.fromisoformat(ts)
+    if dt.tzinfo is None:
+        dt = dt.astimezone()  # naive means this host's local time
+    return dt.astimezone(timezone.utc).isoformat()
 
-    Filters by `version.created_at` (set at ingestion time) rather than
-    `commit_date` (the author's commit timestamp). A commit can be authored
-    weeks ago but ingested today — we want everything ingested today.
+
+def fetch_commits_for_run(cb: CouchbaseClient, repos: list[str], since: str) -> list[dict]:
+    """Pull the commit_index docs ingested since `since` for commits authored
+    recently.
+
+    Ingestion time (`version.created_at`) decides what is new today, since a
+    commit can be authored days before it is pushed. Authorship
+    (`commit_date`, within COMMIT_LOOKBACK_DAYS) keeps rewritten history out:
+    a backfill or re-ingest stamps old commits with today's created_at.
     """
-    if not repos:
+    if not repos or not since:
         return []
+    since_utc = to_utc_iso(since)
+    # commit_date carries the author's offset, so a string bound is off by at
+    # most a day; immaterial against a two-week lookback.
+    authored_floor = (
+        datetime.fromisoformat(since_utc) - timedelta(days=COMMIT_LOOKBACK_DAYS + 1)
+    ).date().isoformat()
     bucket = config.couchbase_bucket
     result = cb.cluster.query(
         f"""
@@ -132,10 +158,12 @@ def fetch_commits_for_run(cb: CouchbaseClient, repos: list[str], since: str) -> 
         WHERE type = 'commit_index'
           AND repo_id IN $repos
           AND version.created_at >= $since
+          AND commit_date >= $authored_floor
         ORDER BY version.created_at DESC
         """,
         repos=repos,
-        since=since,
+        since=since_utc,
+        authored_floor=authored_floor,
     )
     return list(result)
 
@@ -154,7 +182,9 @@ def churn(commit: dict) -> int:
 
 
 def trim_to_budget(grouped: dict[str, dict[str, list[dict]]]) -> dict[str, dict[str, list[dict]]]:
-    """If total commits exceed MAX_COMMITS_IN_PROMPT, keep the highest-churn repos."""
+    """If total commits exceed MAX_COMMITS_IN_PROMPT, keep the highest-churn
+    repos. A single repo over the budget on its own is cut to its newest
+    MAX_COMMITS_IN_PROMPT commits, so no input can exceed the cap."""
     total = sum(len(cs) for authors in grouped.values() for cs in authors.values())
     if total <= MAX_COMMITS_IN_PROMPT:
         return grouped
@@ -174,6 +204,14 @@ def trim_to_budget(grouped: dict[str, dict[str, list[dict]]]) -> dict[str, dict[
             break
         kept[repo] = grouped[repo]
         running += count
+    if running > MAX_COMMITS_IN_PROMPT:  # only possible with one kept repo
+        (repo, authors_d), = kept.items()
+        newest = sorted(
+            (c for cs in authors_d.values() for c in cs),
+            key=lambda c: c.get("commit_date") or "",
+            reverse=True,
+        )[:MAX_COMMITS_IN_PROMPT]
+        kept = {repo: group_commits(newest)[repo]}
     return kept
 
 
