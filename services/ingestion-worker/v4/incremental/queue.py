@@ -130,10 +130,16 @@ class IngestionQueue:
         return len(items)
 
     def claim_next(self) -> Optional[RepoPlan]:
-        """Take the longest-waiting queued item and mark it leased."""
+        """Take the longest-waiting queued item and mark it leased.
+
+        Personal repos wait until no work repo is queued.
+        """
+        order = "j.enqueued_at ASC"
+        if owners := config.personal_owner_names():
+            order = f"(SPLIT(LOWER(j.repo_id), '/')[0] IN {owners}) ASC, {order}"
         items = self._query(
             f"j.state = '{STATE_QUEUED}' AND j.attempts < {int(self.max_attempts)}",
-            order="j.enqueued_at ASC",
+            order=order,
             limit=1,
         )
         if not items:

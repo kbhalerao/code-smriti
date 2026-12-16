@@ -14,6 +14,7 @@ from loguru import logger
 from couchbase.options import QueryOptions
 
 from app.rag.fts import knn_request
+from app.rag.scope import RepoScope, in_scope, personal_owners, scoped_filter
 from app.database.couchbase_client import CouchbaseClient
 from app.rag.reranker import CrossEncoderReranker
 from app.rag.models import (
@@ -71,14 +72,16 @@ KEY_FILE_PATTERNS = {
 
 async def list_repos(
     db: CouchbaseClient,
-    tenant_id: str = "code_kosha"
+    tenant_id: str = "code_kosha",
+    scope: RepoScope = RepoScope.WORK,
 ) -> List[RepoInfo]:
     """
-    List all indexed repositories.
+    List the indexed repositories in a scope.
 
     Args:
         db: Couchbase client
         tenant_id: Tenant bucket name
+        scope: Work (default), personal or all; see app/rag/scope.py
 
     Returns:
         List of RepoInfo sorted by document count
@@ -100,6 +103,8 @@ async def list_repos(
 
         repos = []
         for row in rows:
+            if not in_scope(row['repo_id'], scope):
+                continue
             # Filter out nulls from languages
             languages = [l for l in (row.get('languages') or []) if l]
             repos.append(RepoInfo(
@@ -274,7 +279,8 @@ async def search_code(
     limit: int = 5,
     tenant_id: str = "code_kosha",
     preview: bool = False,
-    reranker: Optional[CrossEncoderReranker] = None
+    reranker: Optional[CrossEncoderReranker] = None,
+    scope: RepoScope = RepoScope.WORK,
 ) -> List[SearchResult]:
     """
     Semantic search across indexed documents at specified granularity.
@@ -290,6 +296,7 @@ async def search_code(
         preview: If True, return only metadata without full content (for peek/preview)
         reranker: Optional cross-encoder. When given, it decides the final order
             of the oversampled pool; when None, cosine similarity does.
+        scope: Work (default), personal or all. Ignored when repo_filter names a repo.
 
     Returns:
         List of SearchResult sorted by relevance
@@ -297,6 +304,11 @@ async def search_code(
     import asyncio
     import httpx
     import numpy as np
+
+    if repo_filter:
+        scope = RepoScope.ALL
+    elif scope == RepoScope.PERSONAL and not personal_owners():
+        return []
 
     try:
         doc_types = doc_types_for_level(level)
@@ -321,7 +333,7 @@ async def search_code(
             if repo_filter:
                 # Lowercased to match the FTS term index; see orchestrator._search_level.
                 conjuncts.append({"term": repo_filter.lower(), "field": "repo_id"})
-            filter_query = conjuncts[0] if len(conjuncts) == 1 else {"conjuncts": conjuncts}
+            filter_query = scoped_filter(conjuncts, scope)
 
             # Pre-filtered: the type (and repo) restrict candidates before ranking.
             request = knn_request(query_embedding, oversample, filter_query, ["*"])
@@ -382,6 +394,8 @@ async def search_code(
                 # Post-filter: Couchbase 7.6.2 leaks non-matching types through
                 # the filter at larger k values.
                 if doc.get('type') not in doc_types_set:
+                    continue
+                if not in_scope(doc.get('repo_id'), scope):
                     continue
 
                 metadata = doc.get('metadata', {})

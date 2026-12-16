@@ -27,6 +27,7 @@ from loguru import logger
 from ..config import settings
 from ..database.couchbase_client import CouchbaseClient
 from ..dependencies import get_current_user, get_db
+from ..rag.scope import is_personal
 
 velocity_router = APIRouter()
 digest_router = APIRouter()
@@ -143,7 +144,7 @@ def aggregate_velocity(rows: List[dict], labels: List[str]) -> List[dict]:
     for r in rows:
         when = parse_when(r.get("commit_date"))
         repo = r.get("repo_id")
-        if not when or not repo:
+        if not when or not repo or is_personal(repo):
             continue
         wk = iso_week(when.date())
         if wk not in want:
