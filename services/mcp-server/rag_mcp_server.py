@@ -62,7 +62,7 @@ AUTH_ERROR_MSG = (
 # =============================================================================
 
 @mcp.tool()
-async def list_repos() -> str:
+async def list_repos(scope: Literal["work", "personal", "all"] = "work") -> str:
     """
     List all indexed repositories available for code search.
 
@@ -74,6 +74,10 @@ async def list_repos() -> str:
     - Repository name (use this for repo_filter in search_codebase)
     - Number of indexed documents (code files, docs, commits)
 
+    Args:
+        scope: Team repos are "work" (default). Use "personal" only when the user asks
+               about their own side projects.
+
     Call this first when:
     - You're unsure what repositories are available
     - The user mentions a project name you don't recognize
@@ -81,7 +85,7 @@ async def list_repos() -> str:
     - You need to understand the codebase coverage
     """
     try:
-        return fmt.format_repos(await client.repos())
+        return fmt.format_repos(await client.repos(scope))
     except (SmritiAuthError, SmritiConfigError):
         return AUTH_ERROR_MSG
     except SmritiError as e:
@@ -129,7 +133,8 @@ async def search_codebase(
     level: Literal["symbol", "file", "module", "repo", "doc", "spec"] = "file",
     limit: int = 5,
     repo_filter: str = None,
-    preview: bool = False
+    preview: bool = False,
+    scope: Literal["work", "personal", "all"] = "work"
 ) -> str:
     """
     Search proprietary codebases for code, documentation, and commit history.
@@ -159,6 +164,8 @@ async def search_codebase(
         limit: Number of results to return (default: 5, max: 20).
         repo_filter: Optional repository name to filter by (e.g. "kbhalerao/labcore").
         preview: If true, return shortened content for quick scanning before fetching full details.
+        scope: Team repos are "work" (default). Use "personal" only when the user asks about
+               their own side projects. Ignored when repo_filter names a repo.
 
     Returns:
         Search results with summaries and metadata for navigation.
@@ -173,7 +180,7 @@ async def search_codebase(
     - If results are poor, try adjacent levels or add preview=true first
     """
     try:
-        data = await client.search(query, level, limit, repo_filter, preview)
+        data = await client.search(query, level, limit, repo_filter, preview, scope)
         return fmt.format_search(level, preview, data)
     except (SmritiAuthError, SmritiConfigError):
         return AUTH_ERROR_MSG

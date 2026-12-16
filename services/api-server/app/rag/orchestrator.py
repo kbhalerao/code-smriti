@@ -14,6 +14,7 @@ from typing import Optional
 import httpx
 
 from app.rag.fts import knn_request
+from app.rag.scope import RepoScope, in_scope, scoped_filter
 from loguru import logger
 
 from app.database.couchbase_client import CouchbaseClient
@@ -341,6 +342,9 @@ class RetrievalOrchestrator:
         else:
             doc_types = doc_types_for_level(level)
 
+        # Routed or named repos are already chosen; everything else is work only.
+        scope = RepoScope.ALL if repo_filter else RepoScope.WORK
+
         # One query per document type, so each type gets its own top-k rather
         # than competing for slots in one pool.
         #
@@ -380,7 +384,7 @@ class RetrievalOrchestrator:
                     ]}
                 )
 
-            return conjuncts[0] if len(conjuncts) == 1 else {"conjuncts": conjuncts}
+            return scoped_filter(conjuncts, scope)
 
         # Oversampled so the cosine re-rank has a candidate pool.
         oversample = min(limit * 5, 100)
@@ -431,6 +435,8 @@ class RetrievalOrchestrator:
                         if actual_type not in doc_types_set:
                             continue
                         if repo_filter_set is not None and (doc.get("repo_id") or "").lower() not in repo_filter_set:
+                            continue
+                        if not in_scope(doc.get("repo_id"), scope):
                             continue
 
                         metadata = doc.get("metadata", {})
@@ -500,12 +506,9 @@ class RetrievalOrchestrator:
             match_clause["analyzer"] = analyzer
 
         fts_request = {
-            "query": {
-                "conjuncts": [
-                    {"term": "repo_summary", "field": "type"},
-                    match_clause,
-                ]
-            },
+            "query": scoped_filter(
+                [{"term": "repo_summary", "field": "type"}, match_clause], RepoScope.WORK
+            ),
             "size": n * 4,  # oversample for repo-level dedup
             "fields": ["repo_id"],
         }
@@ -528,7 +531,7 @@ class RetrievalOrchestrator:
         out: list[str] = []
         for h in hits:
             rid = (h.get("fields") or {}).get("repo_id")
-            if rid and rid not in seen:
+            if rid and rid not in seen and in_scope(rid, RepoScope.WORK):
                 seen.add(rid)
                 out.append(rid)
                 if len(out) >= n:

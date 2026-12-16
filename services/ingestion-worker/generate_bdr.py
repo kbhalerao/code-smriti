@@ -151,14 +151,14 @@ class BDRGenerator:
         await self.llm.close()
 
     def get_all_repos(self) -> List[str]:
-        """Get list of all indexed repos from Couchbase."""
+        """Get the indexed work repos from Couchbase. Personal ones get no brief."""
         query = """
             SELECT DISTINCT repo_id
             FROM `code_kosha`
             WHERE type = 'repo_summary'
         """
         result = self.cb_client.cluster.query(query)
-        return [row['repo_id'] for row in result]
+        return [row['repo_id'] for row in result if not self.config.is_personal(row['repo_id'])]
 
     def get_repo_summary(self, repo_id: str) -> Optional[Dict]:
         """Get repo_summary document for a repo."""

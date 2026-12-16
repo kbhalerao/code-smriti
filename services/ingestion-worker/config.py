@@ -3,6 +3,7 @@ Configuration for Ingestion Worker
 """
 
 import os
+import re
 from pydantic_settings import BaseSettings
 
 
@@ -216,6 +217,20 @@ class WorkerConfig(BaseSettings):
     # repo_id (owner/name). Empty sizes nothing. The real list names clients, so
     # it lives in the gitignored .env, never here — this repository is public.
     commit_size_repos: str = os.getenv("COMMIT_SIZE_REPOS", "")
+
+    # GitHub owners whose repos are somebody's own, comma-separated. They are
+    # indexed after work repos and get no BDR brief and no place in the daily
+    # digest. The API server reads the same variable to keep them out of work
+    # searches: docs/PERSONAL_REPOS.md.
+    personal_owners: str = os.getenv("PERSONAL_OWNERS", "")
+
+    def is_personal(self, repo_id: str) -> bool:
+        return repo_id.split("/")[0].lower() in self.personal_owner_names()
+
+    def personal_owner_names(self) -> list[str]:
+        """Only what GitHub allows in a name, since these go into a query."""
+        names = {n.strip().lower() for n in self.personal_owners.split(",")}
+        return sorted(n for n in names if re.fullmatch(r"[a-z0-9-]+", n))
 
     # How many requests ingestion may have in flight against each model, enforced
     # client-side by llm_gate.LLMGate. This is the ONLY lever for prioritising

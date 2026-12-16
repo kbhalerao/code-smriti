@@ -445,7 +445,7 @@ async def amain(args: argparse.Namespace) -> int:
     active_repos = [
         repo_id
         for repo_id, info in repos_dict.items()
-        if (info or {}).get("status") in ACTIVE_STATUSES
+        if (info or {}).get("status") in ACTIVE_STATUSES and not config.is_personal(repo_id)
     ]
 
     logger.info(
