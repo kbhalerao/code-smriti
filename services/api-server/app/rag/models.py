@@ -43,8 +43,20 @@ LEVEL_TO_DOCTYPE = {
 # feature's spec stops being maintained while its docs keep up, so a spec should
 # surface only when it genuinely matches better. Synthesis marks spec hits as
 # design-time intent so they are not read as current behaviour.
+#
+# SYMBOL covers the LLM chunker's semantic units as well as parsed symbols.
+# Units are regions tree-sitter did not name: embedded SQL, business rules inside
+# a function, and the whole content of files with no grammar (.sql, .sh, .vue).
+# They were embedded and indexed but unreachable from any level until 2026-12-18.
+# Measured on the live corpus (300+ queries, global search, limit 5): a query
+# describing a unit found its file 0.78 at hit@5 with units against 0.52 without,
+# and 0.50 against 0.00 for files with no parsed symbols. A query describing a
+# symbol kept hit@5 at 0.967 with none lost; 3 of 150 slipped from rank 1, n.s.
+# A unit's `label` is the LLM's name for a region, not an identifier, so results
+# carry it as `label` and never as `symbol_name`.
 MULTI_TYPE_LEVELS = {
     SearchLevel.DOC: ["document", "spec"],
+    SearchLevel.SYMBOL: ["symbol_index", "semantic_unit"],
 }
 
 
@@ -92,7 +104,14 @@ class SearchResult(BaseModel):
     repo_id: str = Field(description="Repository identifier")
     file_path: Optional[str] = Field(default=None, description="File path (for file/symbol)")
     symbol_name: Optional[str] = Field(default=None, description="Symbol name (for symbol)")
-    symbol_type: Optional[str] = Field(default=None, description="Symbol type (function, class)")
+    symbol_type: Optional[str] = Field(
+        default=None,
+        description="Symbol type (function, class); for a semantic_unit, its unit type (business_logic, sql, ...)",
+    )
+    label: Optional[str] = Field(
+        default=None,
+        description="Semantic unit only: the LLM chunker's descriptive name for the region. Not an identifier in the code.",
+    )
     content: str = Field(description="LLM-generated summary")
     score: float = Field(description="Bi-encoder relevance score (cosine sim or BM25)")
     rerank_score: Optional[float] = Field(
