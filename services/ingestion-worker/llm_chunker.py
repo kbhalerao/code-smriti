@@ -319,6 +319,15 @@ _GQL = re.compile(r"\bgql\s*[`(]|\b(?:query|mutation|subscription)\s+\w*\s*[({]"
 _JSON_SCHEMA = re.compile(r"[\"']\$schema[\"']|[\"']properties[\"']\s*:\s*\{")
 MARKUP_EXTENSIONS = (".svelte", ".vue", ".html", ".htm", ".jsx", ".tsx", ".astro")
 
+# Test files, by directory or by name. Anchored on path segments so that
+# `attestation/` or `latest.py` do not match.
+_TEST_PATH = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|spec|specs)/"
+    r"|(?:^|/)test_[^/]*$"
+    r"|_test\.[a-z]+$"
+    r"|\.(?:test|spec)\.[a-z]+$"
+)
+
 
 def has_embedded_code(content: str, language: str) -> bool:
     """Whether a file visibly contains code inside strings, worth an embedded_code pass."""
@@ -497,6 +506,13 @@ def is_underchunked(file_path: str, content: str, chunks: List[Dict], language: 
     Returns:
         (needs_enrichment: bool, reason: str)
     """
+    # Tests are not chunked. On 2026-11-23..12-18 they took 822 of 3,503 calls and
+    # ~30% of chunker time, and their units were the ones most often displacing
+    # parsed symbols from symbol-level search (29 of 92 slots, more than any
+    # other kind of file). Their symbols and file summaries are still indexed.
+    if _TEST_PATH.search(file_path):
+        return False, "test_file"
+
     reasons = []
 
     file_size = len(content)
@@ -550,15 +566,19 @@ def is_underchunked(file_path: str, content: str, chunks: List[Dict], language: 
 
     # 4. Language-specific checks
     if language == "python":
-        # Check for SQL-building patterns
+        # SQL embedded in Python is what the chunker is best at: tree-sitter sees
+        # only the function around it. A query call alone is not evidence, though:
+        # `.query(` and `cursor.` matched HTTP clients and ORMs with no SQL anywhere,
+        # so the call must come with SQL-shaped text (the case-sensitive
+        # _SQL_IN_TEXT), however that text is built.
+        #
+        # `heavy_string_formatting` (>5 f-strings / .format / %) was dropped on
+        # 2026-12-18. Counting interpolation flags any Python file that logs (the
+        # template-literal rule below had the same bug) and it was the sole reason
+        # on 456 calls in 25 days; SQL assembled by formatting is caught here.
         if re.search(r'\.execute\s*\(|\.query\s*\(|cursor\.|rawsql|text\s*\(', content, re.IGNORECASE):
-            if "embedded_sql" not in reasons:
+            if "embedded_sql" not in reasons and _SQL_IN_TEXT.search(content):
                 reasons.append("sql_execution_pattern")
-
-        # Check for complex string formatting
-        format_count = len(re.findall(r'\.format\s*\(|%\s*\(|f["\']', content))
-        if format_count > 5:
-            reasons.append(f"heavy_string_formatting ({format_count} instances)")
 
     if language == "javascript" or language == "typescript":
         # Template literals big enough to be hiding an HTML or SQL blob the
