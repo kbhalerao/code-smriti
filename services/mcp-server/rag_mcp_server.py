@@ -148,7 +148,10 @@ async def search_codebase(
         query: The search query (semantic or keyword). Works with natural language
                or specific code patterns like "def authenticate" or "class UserModel".
         level: Search granularity:
-               - "symbol": Find specific functions/classes (most specific)
+               - "symbol": Find specific functions/classes (most specific). Also returns
+                           "Region" hits: logic tree-sitter did not name, such as embedded
+                           SQL, business rules inside a function, or .sql/.sh/.vue files.
+                           A region's label is descriptive, not a name in the code.
                - "file": Find relevant files (default, good balance)
                - "module": Find relevant folders/areas of code
                - "repo": High-level repository understanding (most broad)

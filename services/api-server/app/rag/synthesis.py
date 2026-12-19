@@ -442,6 +442,16 @@ class Synthesizer:
         if r.doc_type == "repo_bdr":
             return f"### {i}. Capability Brief: {r.repo_id}"
 
+        if r.doc_type == "semantic_unit":
+            # "Region", not a symbol: the label is the chunker's description and
+            # may name nothing that exists in the file.
+            header = f"### {i}. Region: {r.label or 'unnamed'} ({r.symbol_type or 'region'})"
+            if r.file_path:
+                header += f" in {r.file_path}"
+            if r.start_line and r.end_line:
+                header += f" [lines {r.start_line}-{r.end_line}]"
+            return header
+
         if r.symbol_name:
             header = f"### {i}. {r.symbol_name} ({r.symbol_type or 'symbol'})"
             if r.file_path:

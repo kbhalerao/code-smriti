@@ -91,6 +91,13 @@ def format_search(level: str, preview: bool, data: dict[str, Any]) -> str:
             header = f"### {symbol_name} ({symbol_type}) in {file_path}"
             if start_line and end_line:
                 header += f" [lines {start_line}-{end_line}]"
+        elif doc_type == "semantic_unit":
+            # A region the LLM chunker described; its label is not a code identifier.
+            label = r.get("label") or "unnamed"
+            unit_type = r.get("symbol_type") or "region"
+            header = f"### Region: {label} ({unit_type}) in {file_path}"
+            if start_line and end_line:
+                header += f" [lines {start_line}-{end_line}]"
         elif doc_type == "file_index":
             header = f"### {file_path}"
         elif doc_type == "module_summary":
