@@ -87,3 +87,75 @@ class TestTemplateLiteralRule:
     def test_the_rule_is_javascript_only(self):
         _, reason = is_underchunked("app/views.py", MARKUP_IN_A_LITERAL, _chunks(4), "python")
         assert "template_literals" not in reason
+
+
+# --- Python: SQL is the target, string formatting is not ------------------------
+#
+# The chunker earns its cost on SQL embedded in Python, which tree-sitter indexes
+# only as the function around it. Two Python rules fired far wider than that:
+# `heavy_string_formatting` counted f-strings (>5 is any file that logs; it was the
+# sole reason on 456 calls in 25 days), and `sql_execution_pattern` matched any
+# `.query(` / `cursor.` / `text(` call with no SQL in sight.
+
+LOGGING_PY = '''
+import logging
+log = logging.getLogger(__name__)
+
+def sync(items, client):
+    log.info(f"syncing {len(items)} items")
+    for i in items:
+        log.debug(f"item {i.id}: {i.name}")
+        resp = client.query(f"/items/{i.id}")
+        log.debug(f"status {resp.status}")
+    log.info(f"done: {len(items)}")
+    return f"{len(items)} synced"
+'''
+
+SQL_PY = '''
+def runs_for_device(conn, device_id, since):
+    sql = f"""
+        SELECT r.id, r.started_at, COUNT(s.id) AS samples
+        FROM runs r JOIN samples s ON s.run_id = r.id
+        WHERE r.device_id = %s AND r.started_at > %s
+        GROUP BY r.id
+    """
+    cur = conn.cursor()
+    cur.execute(sql, (device_id, since))
+    return cur.fetchall()
+'''
+
+
+class TestPythonSqlRule:
+    def test_string_formatting_alone_is_not_a_reason(self):
+        needs, reason = is_underchunked("app/sync.py", LOGGING_PY, _chunks(3), "python")
+        assert "heavy_string_formatting" not in reason
+        assert not needs, reason
+
+    def test_a_query_call_without_sql_is_not_a_reason(self):
+        _, reason = is_underchunked("app/sync.py", LOGGING_PY, _chunks(3), "python")
+        assert "sql_execution_pattern" not in reason
+
+    def test_sql_executed_from_python_still_fires(self):
+        needs, reason = is_underchunked("app/runs.py", SQL_PY, _chunks(3), "python")
+        assert needs
+        assert "sql_execution_pattern" in reason
+
+
+class TestTestFilesSkipTheChunker:
+    """Tests took ~24% of chunker calls and supplied most units that displace
+    symbols from symbol-level search, so they are not chunked, SQL or not."""
+
+    def test_python_tests_are_skipped_even_with_sql(self):
+        for path in ("tests/test_runs.py", "app/tests/runs.py", "app/runs_test.py"):
+            needs, reason = is_underchunked(path, SQL_PY, _chunks(3), "python")
+            assert not needs, (path, reason)
+            assert reason == "test_file"
+
+    def test_js_specs_are_skipped(self):
+        for path in ("src/lib/__tests__/map.test.js", "src/map.spec.ts"):
+            needs, _ = is_underchunked(path, MARKUP_IN_A_LITERAL, _chunks(2), "javascript")
+            assert not needs, path
+
+    def test_source_paths_that_merely_mention_test_are_not_skipped(self):
+        needs, _ = is_underchunked("app/attestation/runs.py", SQL_PY, _chunks(3), "python")
+        assert needs

@@ -809,6 +809,13 @@ Gating, from the same grades:
 - **`is_underchunked` no longer fires on a long docstring alone, or on the markup
   of `.svelte`/`.tsx`/`.html` files.** Re-applied to 61,615 logged calls, that
   stops about 35% of files from triggering the chunker.
+- **Since 2026-12-18 the chunker skips test files, and Python triggers need SQL.**
+  `heavy_string_formatting` is gone: it counted f-strings, so it flagged any file
+  that logs. `sql_execution_pattern` now also needs SQL-shaped text
+  (`_SQL_IN_TEXT`) alongside the `.execute(`/`cursor.` call. SQL embedded in
+  Python is where the chunker earns its cost, and every non-test Python file
+  with SQL text plus a call is still chunked. Replayed on the 1,872 files chunked
+  2026-11-23..12-18: calls fall 39% and units 47%.
 
 Net: on the 20 files, `structured` at production concurrency went 743s -> 380s
 per run with much better chunks.
