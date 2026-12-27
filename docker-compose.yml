@@ -45,6 +45,8 @@ services:
       - COUCHBASE_BUCKET_USERS=users
       - COUCHBASE_BUCKET_JOBS=ingestion_jobs
       - COUCHBASE_BUCKET_COS=chief_of_staff
+      # GitHub owners whose repos stay out of work searches (docs/PERSONAL_REPOS.md)
+      - PERSONAL_OWNERS=${PERSONAL_OWNERS:-}
       - OLLAMA_HOST=http://host.docker.internal:11434
       # Qwen3-Reranker-0.6B on llama-server (com.smriti.reranker LaunchAgent).
       # Ollama cannot serve this model — see app/rag/reranker.py.

@@ -27,6 +27,7 @@ _SEARCH = 60.0
 _ASK = 120.0
 
 SearchLevel = Literal["symbol", "file", "module", "repo", "doc", "spec"]
+RepoScope = Literal["work", "personal", "all"]
 
 
 class SmritiClient:
@@ -93,9 +94,9 @@ class SmritiClient:
 
     # -- Discovery & navigation ------------------------------------------------
 
-    async def repos(self) -> dict[str, Any]:
+    async def repos(self, scope: RepoScope = "work") -> dict[str, Any]:
         """List indexed repositories with document counts and languages."""
-        return await self._request("GET", "/api/rag/repos")
+        return await self._request("GET", f"/api/rag/repos?scope={scope}")
 
     async def structure(
         self,
@@ -140,6 +141,7 @@ class SmritiClient:
         limit: int = 5,
         repo_filter: Optional[str] = None,
         preview: bool = False,
+        scope: RepoScope = "work",
     ) -> dict[str, Any]:
         """Semantic search across code, docs, commits and specs."""
         payload: dict[str, Any] = {
@@ -147,6 +149,7 @@ class SmritiClient:
             "level": level,
             "limit": min(limit, 20),
             "preview": preview,
+            "scope": scope,
         }
         if repo_filter:
             payload["repo_filter"] = repo_filter

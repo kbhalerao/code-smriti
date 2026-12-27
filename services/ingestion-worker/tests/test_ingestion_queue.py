@@ -240,3 +240,32 @@ class TestCompletion:
 
     def test_dropping_an_absent_item_is_harmless(self):
         _queue().drop("acme/never-queued")
+
+
+class TestPersonalRepos:
+    """Work goes first, however long a personal repo has waited."""
+
+    def _order(self, monkeypatch, owners):
+        from v4.incremental import queue as module
+
+        monkeypatch.setattr(module.config, "personal_owners", owners)
+        seen = {}
+        q = _queue()
+        q._query = lambda where, order="", limit=500: seen.update(order=order) or []
+        q.claim_next()
+        return seen["order"]
+
+    def test_the_claim_puts_personal_owners_last(self, monkeypatch):
+        assert self._order(monkeypatch, "Sam, x' OR 1=1") == (
+            "(SPLIT(LOWER(j.repo_id), '/')[0] IN ['sam']) ASC, j.enqueued_at ASC"
+        )
+
+    def test_nothing_changes_when_nobody_is_listed(self, monkeypatch):
+        assert self._order(monkeypatch, "") == "j.enqueued_at ASC"
+
+    def test_only_the_whole_owner_name_counts(self, monkeypatch):
+        from v4.incremental.queue import config
+
+        monkeypatch.setattr(config, "personal_owners", "Sam")
+        assert config.is_personal("SAM/game")
+        assert not config.is_personal("samwise/api") and not config.is_personal("acme/sam")

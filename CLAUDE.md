@@ -593,6 +593,12 @@ launchctl bootout gui/$(id -u)/com.codesmriti.drain
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codesmriti.drain.plist
 ```
 
+## Personal Repos
+
+`PERSONAL_OWNERS` lists GitHub owners whose repos stay out of work searches,
+answers and reports (`docs/PERSONAL_REPOS.md`). Any new query over all repos must
+go through `app/rag/scope.py`, or `WorkerConfig.is_personal` in the worker.
+
 ## Commit Sizing (billing)
 
 `v4/incremental/commit_sizing.py` classes each new commit S / M / L with

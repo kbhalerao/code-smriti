@@ -28,6 +28,7 @@ from typing import Annotated, Dict, List, Optional
 import httpx
 
 from app.rag.fts import knn_request
+from app.rag.scope import in_scope, scope_of, scoped_filter
 from couchbase.options import QueryOptions
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
@@ -575,9 +576,12 @@ async def nearest_neighbors(
     fts_url = f"http://{host}:8094/api/index/code_vector_index/query"
 
     # Oversampled because the candidate set is re-ranked below and the document
-    # itself is dropped from it. Pre-filtered to the document's own type.
+    # itself is dropped from it. Pre-filtered to the document's own type and scope.
+    scope = scope_of(doc.get("repo_id"))
     oversample = min(max(k * 5, 20), 100)
-    request = knn_request(vector, oversample, {"term": doc_type, "field": "type"}, ["type"])
+    request = knn_request(
+        vector, oversample, scoped_filter([{"term": doc_type, "field": "type"}], scope), ["type"]
+    )
     async with httpx.AsyncClient() as client:
         resp = await client.post(fts_url, json=request, auth=(user, password), timeout=30.0)
     if resp.status_code != 200:
@@ -601,7 +605,7 @@ async def nearest_neighbors(
     scored: List[Neighbor] = []
     for row in rows:
         other = row.get("embedding")
-        if not other or len(other) != len(vector):
+        if not other or len(other) != len(vector) or not in_scope(row.get("repo_id"), scope):
             continue
         scored.append(Neighbor(
             document_id=row["document_id"],

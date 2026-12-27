@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from loguru import logger
 
 from app.rag.fts import knn_request
+from app.rag.scope import RepoScope, in_scope, scoped_filter
 from app.dependencies import get_current_user, get_db
 from app.database.couchbase_client import CouchbaseClient
 from app.config import settings
@@ -65,6 +66,10 @@ class SearchRequest(BaseModel):
     repo_filter: Optional[str] = Field(
         default=None,
         description="Filter by repository (format: owner/repo)"
+    )
+    scope: RepoScope = Field(
+        default=RepoScope.WORK,
+        description="work (default), personal or all. Ignored when repo_filter names a repo"
     )
     limit: int = Field(default=5, ge=1, le=20, description="Maximum results")
     preview: bool = Field(
@@ -194,18 +199,19 @@ class LikelyCochangeRequest(BaseModel):
 
 @router.get("/repos", response_model=ReposResponse)
 async def list_repos_endpoint(
+    scope: RepoScope = RepoScope.WORK,
     current_user: dict = Depends(get_current_user),
     db: CouchbaseClient = Depends(get_db)
 ):
     """
-    List all indexed repositories.
+    List the indexed repositories in a scope: work (default), personal or all.
 
     Returns repositories sorted by document count to help understand
     codebase coverage.
     """
     tenant_id = current_user.get("tenant_id", "code_kosha")
 
-    repos = await rag_tools.list_repos(db, tenant_id)
+    repos = await rag_tools.list_repos(db, tenant_id, scope)
 
     total_docs = sum(r.doc_count for r in repos)
 
@@ -275,7 +281,8 @@ async def search_code_endpoint(
         limit=request.limit,
         tenant_id=tenant_id,
         preview=request.preview,
-        reranker=get_reranker()
+        reranker=get_reranker(),
+        scope=request.scope
     )
 
     return SearchResponse(
@@ -715,7 +722,7 @@ Output only the keywords, one per line. Include:
         fts_request = knn_request(
             query_embedding,
             request.limit,
-            {"term": doc_type, "field": "type"},
+            scoped_filter([{"term": doc_type, "field": "type"}], RepoScope.WORK),
             ["content", "repo_id", "file_path", "type"],
         )
 
@@ -735,7 +742,7 @@ Output only the keywords, one per line. Include:
                     repo_id = fields.get("repo_id", "")
                     file_path = fields.get("file_path", "")
 
-                    if content:
+                    if content and in_scope(repo_id, RepoScope.WORK):
                         contexts.append(content[:2000])
                         if doc_type == "repo_bdr":
                             sources.append(f"[BDR] {repo_id}")
