@@ -229,7 +229,7 @@ async def run_model(model: str, files: list[Path], repos_root: Path, concurrency
     tap.install()
 
     # Files run concurrently, as in ingestion (max_concurrent_files), so the
-    # chunker's own llm_gate (LLM_CHUNKER_MAX_INFLIGHT) is what bounds in-flight
+    # chunker's own llm_gate (LLM_MAX_INFLIGHT) is what bounds in-flight
     # calls -- the production shape. --concurrency 1 reproduces the old serial run.
     sem = asyncio.Semaphore(concurrency)
 
@@ -303,7 +303,7 @@ async def main() -> None:
                          "default = what ingestion runs (DEFAULT_PASSES)")
     ap.add_argument("--concurrency", type=int, default=config.max_concurrent_files,
                     help="files in flight (ingestion's max_concurrent_files); calls are "
-                         "further bounded by LLM_CHUNKER_MAX_INFLIGHT")
+                         "further bounded by LLM_MAX_INFLIGHT")
     ap.add_argument("--out", default="scripts/eval_chunker_models_results/results.json")
     args = ap.parse_args()
 
@@ -332,7 +332,7 @@ async def main() -> None:
         {
             "seed": args.seed,
             "concurrency": args.concurrency,
-            "max_inflight": config.llm_chunker_max_inflight,
+            "max_inflight": config.llm_max_inflight,
             "server_version": await server_version(),
             "files": [str(f.relative_to(repos_root)) for f in files],
             "passes": [p.name for p in PASSES],

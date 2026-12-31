@@ -23,7 +23,7 @@ import httpx
 from loguru import logger
 
 from config import WorkerConfig
-from llm_gate import gate_for
+from llm_gate import shared_gate
 
 config = WorkerConfig()
 
@@ -751,7 +751,7 @@ class LLMChunker:
             # with no priority, so holding fewer of them is the only way to keep
             # an interactive caller off the back of ingestion's queue. See
             # llm_gate.
-            async with gate_for(self.model, lambda: config.llm_chunker_max_inflight):
+            async with shared_gate(lambda: config.llm_max_inflight):
                 response = await self.client.post(
                     f"{self.base_url}/v1/responses",
                     json=payload,

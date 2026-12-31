@@ -217,23 +217,17 @@ class WorkerConfig(BaseSettings):
     # it lives in the gitignored .env, never here — this repository is public.
     commit_size_repos: str = os.getenv("COMMIT_SIZE_REPOS", "")
 
-    # How many requests ingestion may have in flight against each model, enforced
-    # client-side by llm_gate.LLMGate. This is the ONLY lever for prioritising
-    # interactive callers over ingestion: ollama has no request priority, no queue
-    # reordering and no preemption, so a caller cannot be moved up the queue —
-    # ingestion can only decline to fill it.
+    # How many chat-model requests ingestion may have in flight, chunker and
+    # enricher together, enforced client-side by llm_gate.
     #
-    # 2 of OLLAMA_NUM_PARALLEL's 4 slots, leaving two always free for cos-web
-    # (chat on `general`, flow-select on `structured`) and scriven (`structured`).
-    # Note that capping at 4 would already be free — it merely stops ingestion
-    # queueing *inside* the server on top of the slots it holds, and cuts the
-    # worst-case interactive wait from ~70s to ~12s at no throughput cost. Going
-    # to 2 is the actual reservation and the part that costs throughput.
+    # One limit, not one per role: `structured` and `general` have been the same
+    # model since 2026-12-06, so a limit of 2 for each let ingestion hold 4.
     #
-    # The gate re-reads these on every acquire, so an adaptive limit (4 when cos
-    # is cold, 2 when warm) is a change to this value, not to the mechanism.
-    llm_chunker_max_inflight: int = int(os.getenv("LLM_CHUNKER_MAX_INFLIGHT", "2"))
-    llm_enricher_max_inflight: int = int(os.getenv("LLM_ENRICHER_MAX_INFLIGHT", "2"))
+    # llm-meter also puts ingestion in its background lane (X-LLM-Priority), which
+    # is what makes it give way to other callers. This limit still bounds
+    # ingestion's share when the lanes are off or the model is quiet. Raising it
+    # buys throughput and is only safe with the lanes live.
+    llm_max_inflight: int = int(os.getenv("LLM_MAX_INFLIGHT", "2"))
 
     # Wall clock for ONE file, covering every LLM call it makes.
     #

@@ -21,7 +21,7 @@ import httpx
 from loguru import logger
 
 from config import WorkerConfig
-from llm_gate import gate_for
+from llm_gate import shared_gate
 
 config = WorkerConfig()
 
@@ -177,7 +177,7 @@ class LLMEnricher:
         # chat (which shares this `general` runner) off the back of ingestion's
         # queue. Inside the retry loop deliberately — each attempt is a request
         # and must queue on its own merits.
-        async with gate_for(self.config.model, lambda: config.llm_enricher_max_inflight):
+        async with shared_gate(lambda: config.llm_max_inflight):
             response = await self.client.post(
                 f"{self.config.base_url}/v1/responses",
                 json=payload,
@@ -227,7 +227,7 @@ class LLMEnricher:
         # chat (which shares this `general` runner) off the back of ingestion's
         # queue. Inside the retry loop deliberately — each attempt is a request
         # and must queue on its own merits.
-        async with gate_for(self.config.model, lambda: config.llm_enricher_max_inflight):
+        async with shared_gate(lambda: config.llm_max_inflight):
             response = await self.client.post(
                 f"{self.config.base_url}/v1/responses",
                 json=payload,

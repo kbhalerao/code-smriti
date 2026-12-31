@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import llm_gate
 from llm_gate import LLMGate
 
 
@@ -189,3 +190,45 @@ class TestEventLoopRebuild:
             return peak
 
         assert asyncio.run(asyncio.wait_for(scenario(), timeout=5)) == 2
+
+
+class TestSharedGate:
+    """`general` and `structured` can be the same model, so they share one limit."""
+
+    def test_chunker_and_enricher_together_stay_under_one_limit(self, monkeypatch):
+        import llm_chunker
+        import llm_enricher
+
+        monkeypatch.setattr(llm_gate, "_shared", None)
+        for module in (llm_chunker, llm_enricher):
+            monkeypatch.setattr(module.config, "llm_max_inflight", 2)
+        live = peak = 0
+
+        class Response:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"output": [{"type": "message", "content": [
+                    {"type": "output_text", "text": "[]"}]}], "usage": {"output_tokens": 1}}
+
+        class Client:
+            async def post(self, *args, **kwargs):
+                nonlocal live, peak
+                live += 1
+                peak = max(peak, live)
+                await asyncio.sleep(0.02)
+                live -= 1
+                return Response()
+
+        async def scenario():
+            enricher = llm_enricher.LLMEnricher()
+            chunker = llm_chunker.LLMChunker()
+            loop = asyncio.get_running_loop()
+            for owner in (enricher, chunker):
+                owner._client, owner._client_loop = Client(), loop
+            await asyncio.gather(*(enricher._call_responses("x") for _ in range(4)),
+                                 *(chunker._call_llm("x") for _ in range(4)))
+
+        asyncio.run(asyncio.wait_for(scenario(), timeout=10))
+        assert peak == 2
