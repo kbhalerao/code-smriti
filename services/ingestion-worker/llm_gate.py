@@ -16,6 +16,10 @@ requests queued inside the server. An interactive call then waits behind that
 whole queue — measured shape: a cos flow-select that should take 0.6s landing
 behind up to six ~12s chunker calls.
 
+(Measured on Ollama. The models moved to oMLX on 2026-12-06, which is also first
+come, first served. llm-meter's priority lanes now order callers in front of it;
+this gate still bounds how much ingestion asks for at once.)
+
 Two distinct wins, worth not conflating:
 
     outstanding | worst-case interactive wait | chunker throughput
@@ -39,7 +43,7 @@ Two implementation notes:
    and the choice is a config value rather than a rewrite. This is why it is not
    an `asyncio.Semaphore`, whose value is fixed when it is built.
 
-2. Gates are per (model, event loop). `IncrementalUpdater` calls
+2. The gate's state is per event loop. `IncrementalUpdater` calls
    `asyncio.new_event_loop()` per repo, and asyncio's `_LoopBoundMixin` raises
    `RuntimeError: bound to a different event loop` if a primitive built on one
    loop is awaited on another. The httpx clients in llm_chunker/llm_enricher
@@ -47,22 +51,22 @@ Two implementation notes:
 """
 
 import asyncio
-from typing import Callable, Dict, Optional
+from typing import Callable, Optional
 
 from loguru import logger
 
 
 class LLMGate:
     """
-    Bounds the number of ingestion requests in flight against one model.
+    Bounds the number of ingestion requests in flight.
 
     Not an asyncio.Semaphore: the limit is a callable consulted on every
     acquire, so it can change between acquisitions without rebuilding the gate
     or losing track of what is already in flight.
     """
 
-    def __init__(self, model: str, limit: Callable[[], int]):
-        self.model = model
+    def __init__(self, name: str, limit: Callable[[], int]):
+        self.name = name
         self._limit = limit
         self._in_flight = 0
         self._cond: Optional[asyncio.Condition] = None
@@ -115,21 +119,19 @@ class LLMGate:
         return False
 
 
-_gates: Dict[str, LLMGate] = {}
+_shared: Optional[LLMGate] = None
 
 
-def gate_for(model: str, limit: Callable[[], int]) -> LLMGate:
+def shared_gate(limit: Callable[[], int]) -> LLMGate:
     """
-    Get the process-wide gate for a model, creating it on first use.
+    The process-wide gate for every chat-model call ingestion makes.
 
-    Keyed by model because each model has its own slot pool on the server —
-    `general` and `structured` are separate runners and do not contend for slots
-    with each other (they do contend for GPU bandwidth, which no client-side
-    gate can arbitrate).
+    One gate, whatever model name the caller uses. Names are role aliases and can
+    point at the same model: `general` and `structured` both became Qwen4 on
+    2026-12-06, and a gate per name then let ingestion hold twice its limit.
     """
-    gate = _gates.get(model)
-    if gate is None:
-        gate = LLMGate(model, limit)
-        _gates[model] = gate
-        logger.info(f"LLM gate for {model!r}: max {limit()} concurrent request(s) from ingestion")
-    return gate
+    global _shared
+    if _shared is None:
+        _shared = LLMGate("ingestion", limit)
+        logger.info(f"LLM gate: max {limit()} concurrent chat request(s) from ingestion")
+    return _shared
